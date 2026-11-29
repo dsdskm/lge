@@ -14,7 +14,7 @@ export const workflowStages = [
   { id: "validation", label: "검증" },
 ] as const;
 
-export type WorkflowStageId = (typeof workflowStages)[number]["id"];
+export type WorkflowStageId = string;
 
 export const knowledgeAgents = [
   {
@@ -159,6 +159,8 @@ export interface AgentAvailability {
   description: string;
   baseUrl: string;
   executionPath: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   isBuiltin: boolean;
   status: "available" | "unavailable";
   error: string | null;
@@ -170,6 +172,36 @@ export interface AgentInput {
   description: string;
   baseUrl: string;
   executionPath: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+}
+
+export type SkillKind = "mapping" | "rest";
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  kind: SkillKind;
+  baseUrl: string | null;
+  executionPath: string | null;
+  httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+  inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
+  mapping: WorkMapping[];
+  isActive: boolean;
+}
+
+export interface SkillInput {
+  name: string;
+  description: string;
+  kind: SkillKind;
+  baseUrl?: string;
+  executionPath?: string;
+  httpMethod?: "GET" | "POST" | "PUT" | "PATCH";
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  mapping?: WorkMapping[];
 }
 
 export interface WorkMapping {
@@ -181,20 +213,20 @@ export interface WorkflowAgentNode {
   id: string;
   kind: "agent";
   agent: string;
-  inputMappings: WorkMapping[];
+  customGuidance?: string;
 }
 
-export interface WorkflowWorkNode {
+export interface WorkflowSkillNode {
   id: string;
-  kind: "work";
-  name: string;
-  mappings: WorkMapping[];
+  kind: "skill";
+  skill: string;
 }
 
-export type WorkflowNode = WorkflowAgentNode | WorkflowWorkNode;
+export type WorkflowNode = WorkflowAgentNode | WorkflowSkillNode;
 
 export interface WorkflowStage {
-  id: WorkflowStageId;
+  id: string;
+  name?: string;
   nodes: WorkflowNode[];
   knowledgeAgentIds: KnowledgeAgentId[];
 }
@@ -207,15 +239,10 @@ const defaultNode = (id: string, agent: WorkflowAgentId): WorkflowAgentNode => (
   id,
   kind: "agent",
   agent,
-  inputMappings: [],
 });
 
 export const emptyWorkflowDefinition: WorkflowDefinition = {
-  stages: workflowStages.map(({ id }) => ({
-    id,
-    nodes: [],
-    knowledgeAgentIds: [],
-  })),
+  stages: [],
 };
 
 export const legacyWorkflowDefinition: WorkflowDefinition = {
@@ -277,6 +304,7 @@ export interface PrototypeRunInput {
 }
 
 export interface PrototypeRunOutput {
+  [key: string]: unknown;
   planning?: Record<string, unknown>;
   design?: Record<string, unknown>;
   simulation?: Record<string, unknown>;

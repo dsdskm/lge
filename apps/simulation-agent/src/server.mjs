@@ -23,6 +23,9 @@ function boundedNumber(value, field, minimum, maximum) {
 
 export function simulate(body) {
   const knowledgeContext = readKnowledgeContext(body?.knowledgeContext);
+  const instructionContext = Array.isArray(body?.instructionContext)
+    ? body.instructionContext
+    : [];
   if (typeof body.urdf !== "string" || body.urdf.length === 0) {
     throw new HttpError(400, "urdf is required.");
   }
@@ -96,6 +99,7 @@ export function simulate(body) {
     simulator: "differential-drive-2d-kinematics",
     fidelity: "kinematic-preview",
     knowledgeContext,
+    instructionContext,
     knowledgeReview: knowledgeContext.map(({ name, guidance }) => ({
       agent: name,
       guidance,

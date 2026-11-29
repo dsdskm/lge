@@ -35,7 +35,7 @@ if [[ "$#" -eq 0 ]]; then
       }
       return value;
     });
-    console.log(["5173", ...ports].join(" "));
+    console.log(["3000", ...ports].join(" "));
   ')"
   read -r -a ports <<< "$configured_ports"
 else
@@ -51,6 +51,51 @@ for port in "${ports[@]}"; do
   while [[ "$port" == 0* && ${#port} -gt 1 ]]; do
     port="${port#0}"
   done
+
+  current_pid_tree=" "
+  current_pid="$$"
+  while [[ -n "$current_pid" && "$current_pid" != "1" ]]; do
+    current_pid_tree+="${current_pid} "
+    current_pid="$(ps -o ppid= -p "$current_pid" 2>/dev/null | tr -d ' ' || true)"
+  done
+
+  pid_is_current_tree() {
+    [[ "$current_pid_tree" == *" $1 "* ]]
+  }
+
+  collect_ancestors() {
+    local pid="$1"
+    while [[ -n "$pid" && "$pid" != "1" ]]; do
+      if pid_is_current_tree "$pid"; then
+        break
+      fi
+      if [[ "$process_tree" != *" $pid "* ]]; then
+        process_tree+="${pid} "
+      fi
+      pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    done
+  }
+
+  collect_descendants() {
+    local start_pid="$1"
+    local changed
+    for _ in {1..20}; do
+      changed=false
+      while read -r pid ppid; do
+        pid="${pid// /}"
+        ppid="${ppid// /}"
+        if pid_is_current_tree "$pid"; then
+          continue
+        fi
+        if [[ "$process_tree" == *" $ppid "* ]] &&
+          [[ "$process_tree" != *" $pid "* ]]; then
+          process_tree+="${pid} "
+          changed=true
+        fi
+      done < <(ps -eo pid=,ppid=)
+      [[ "$changed" == true ]] || break
+    done
+  }
   if (( ${#port} > 5 || port < 1 || port > 65535 )); then
     echo "Invalid port: $port" >&2
     exit 1
@@ -67,7 +112,27 @@ for port in "${normalized_ports[@]}"; do
 
   while IFS= read -r pid; do
     [[ -z "$pid" ]] && continue
-    kill "$pid"
-    echo "Stopped process $pid on port $port."
+    process_tree=" "
+    collect_ancestors "$pid"
+    collect_descendants "$pid"
+    for tree_pid in $process_tree; do
+      if pid_is_current_tree "$tree_pid"; then
+        continue
+      fi
+      kill "$tree_pid" 2>/dev/null || true
+    done
+    echo "Stopped process tree for port $port."
   done <<< "$pids"
+
+  for _ in {1..50}; do
+    if [[ -z "$(lsof -tiTCP:"$port" -sTCP:LISTEN || true)" ]]; then
+      break
+    fi
+    sleep 0.1
+  done
+  remaining_pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN || true)"
+  if [[ -n "$remaining_pids" ]]; then
+    echo "Port $port is still occupied by PID(s): $remaining_pids" >&2
+    exit 1
+  fi
 done

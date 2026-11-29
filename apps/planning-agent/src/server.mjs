@@ -7,6 +7,9 @@ import { pathToFileURL } from "node:url";
 
 export function plan(body) {
   const knowledgeContext = readKnowledgeContext(body?.knowledgeContext);
+  const instructionContext = Array.isArray(body?.instructionContext)
+    ? body.instructionContext
+    : [];
   const requirements = body?.requirements;
   if (!requirements || typeof requirements !== "object" || Array.isArray(requirements)) {
     throw new HttpError(400, "requirements must be an object.");
@@ -51,6 +54,7 @@ export function plan(body) {
     detailLevel,
     designBrief: normalizedBrief,
     knowledgeContext,
+    instructionContext,
     knowledgeReview: knowledgeContext.map(({ name, guidance }) => ({
       agent: name,
       guidance,

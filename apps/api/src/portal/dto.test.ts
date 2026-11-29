@@ -18,16 +18,18 @@ test("workflow definitions are standalone and names are trimmed", async () => {
   assert.ok(errors.some((error) => error.property === "name"));
 });
 
-test("workflow definitions validate their fixed stages and executable nodes", async () => {
+test("workflow definitions support custom stages and executable nodes", async () => {
   const valid = plainToInstance(CreateWorkflowDto, {
     name: "URDF flow",
     definition: {
-      stages: ["planning", "design", "model-simulation", "implementation", "validation"].map(
+      stages: ["planning", "design", "verification", "simulation"].map(
         (id) => ({
           id,
           nodes:
             id === "design"
               ? [{ id: "design-1", kind: "agent", agent: "custom-preview" }]
+              : id === "verification"
+                ? [{ id: "rest-check", kind: "skill", skill: "rest-check", mappings: [] }]
               : [],
           knowledgeAgentIds: knowledgeAgents.map((agent) => agent.id),
         }),
@@ -38,7 +40,7 @@ test("workflow definitions validate their fixed stages and executable nodes", as
 
   const invalid = plainToInstance(CreateWorkflowDto, {
     name: "Bad flow",
-    definition: { stages: [{ id: "unknown", nodes: [] }] },
+    definition: { stages: [{ id: "Invalid Stage", nodes: [] }] },
   });
   assert.ok((await validate(invalid)).length > 0);
 });
@@ -64,7 +66,7 @@ test("workflow stages reject unknown and duplicate knowledge Agent IDs", async (
   }
 });
 
-test("Agent registration accepts only the five supported stage types and REST paths", async () => {
+test("Agent registration accepts arbitrary stage IDs and REST paths", async () => {
   const valid = plainToInstance(CreateAgentDto, {
     stageId: "model-simulation",
     name: "  Preview Agent  ",

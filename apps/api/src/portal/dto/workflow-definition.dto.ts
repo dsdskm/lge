@@ -1,7 +1,6 @@
 import { Type } from "class-transformer";
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   ArrayUnique,
   IsArray,
   IsIn,
@@ -17,14 +16,6 @@ import { knowledgeAgents } from "@workflow/shared";
 import type { KnowledgeAgentId } from "@workflow/shared";
 
 const knowledgeAgentIds = knowledgeAgents.map((agent) => agent.id);
-
-const stageIds = [
-  "planning",
-  "design",
-  "model-simulation",
-  "implementation",
-  "validation",
-] as const;
 
 export class WorkflowMappingDto {
   @IsString()
@@ -44,8 +35,8 @@ export class WorkflowNodeDto {
   @MaxLength(80)
   id!: string;
 
-  @IsIn(["agent", "work"])
-  kind!: "agent" | "work";
+  @IsIn(["agent", "skill"])
+  kind!: "agent" | "skill";
 
   @IsOptional()
   @IsString()
@@ -55,9 +46,20 @@ export class WorkflowNodeDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(4000)
+  customGuidance?: string;
+
+  @IsOptional()
+  @IsString()
   @IsNotEmpty()
   @MaxLength(100)
   name?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^[a-z0-9][a-z0-9-]{0,80}$/)
+  skill?: string;
 
   @IsOptional()
   @IsArray()
@@ -75,8 +77,15 @@ export class WorkflowNodeDto {
 }
 
 export class WorkflowStageDto {
-  @IsIn(stageIds)
-  id!: (typeof stageIds)[number];
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^[a-z0-9][a-z0-9-]{0,80}$/)
+  id!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  name?: string;
 
   @IsArray()
   @ArrayMaxSize(30)
@@ -94,8 +103,7 @@ export class WorkflowStageDto {
 
 export class WorkflowDefinitionDto {
   @IsArray()
-  @ArrayMinSize(5)
-  @ArrayMaxSize(5)
+  @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => WorkflowStageDto)
   stages!: WorkflowStageDto[];

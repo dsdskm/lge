@@ -26,7 +26,22 @@ if [[ -z "$formula" ]] || ! brew list --formula "$formula" >/dev/null 2>&1; then
   exit 1
 fi
 
-brew services start "$formula"
+if ! brew services start "$formula"; then
+  formula_prefix="$(brew --prefix "$formula")"
+  pg_ctl="$formula_prefix/bin/pg_ctl"
+  data_dir="$(brew --prefix)/var/$formula"
+
+  if [[ ! -x "$pg_ctl" || ! -f "$data_dir/PG_VERSION" ]]; then
+    echo "Could not locate PostgreSQL server tools or data directory for '$formula'." >&2
+    exit 1
+  fi
+
+  if ! "$pg_ctl" -D "$data_dir" status >/dev/null 2>&1; then
+    "$pg_ctl" -D "$data_dir" -l "$data_dir/server.log" start
+  fi
+
+  export PATH="$formula_prefix/bin:$PATH"
+fi
 
 read_config() {
   local key="$1"

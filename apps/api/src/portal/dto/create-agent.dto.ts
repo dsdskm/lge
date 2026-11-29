@@ -1,19 +1,19 @@
 import { Transform } from "class-transformer";
 import {
-  IsIn,
   IsNotEmpty,
+  IsObject,
+  IsOptional,
   IsString,
   IsUrl,
   Matches,
   MaxLength,
 } from "class-validator";
-import { workflowStages } from "@workflow/shared";
-
-const stageIds = workflowStages.map((stage) => stage.id);
 
 export class CreateAgentDto {
-  @IsIn(stageIds)
-  stageId!: (typeof workflowStages)[number]["id"];
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(80)
+  stageId!: string;
 
   @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
   @IsString()
@@ -39,4 +39,12 @@ export class CreateAgentDto {
   @Matches(/^\/(?:[A-Za-z0-9._~-]+\/?)*$/)
   @MaxLength(120)
   executionPath!: string;
+
+  @IsOptional()
+  @IsObject()
+  inputSchema?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  outputSchema?: Record<string, unknown>;
 }

@@ -8,6 +8,9 @@ import { pathToFileURL } from "node:url";
 
 export function validate(body) {
   const knowledgeContext = readKnowledgeContext(body?.knowledgeContext);
+  const instructionContext = Array.isArray(body?.instructionContext)
+    ? body.instructionContext
+    : [];
   if (typeof body.urdf !== "string" || body.urdf.length === 0) {
     throw new HttpError(400, "urdf is required.");
   }
@@ -28,6 +31,7 @@ export function validate(body) {
     valid: errors.length === 0,
     errors,
     knowledgeContext,
+    instructionContext,
     knowledgeReview: knowledgeContext.map(({ name, guidance }) => ({
       agent: name,
       guidance,

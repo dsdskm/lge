@@ -248,7 +248,7 @@ function callClaude(prompt) {
   });
 }
 
-async function createConcept(requirements, engine, knowledgeContext) {
+async function createConcept(requirements, engine, knowledgeContext, instructionContext) {
   if (engine === "template") {
     return `Compact indoor mobile base with a ${requirements.dimensions.baseLength.toFixed(2)} m blue chassis, paired drive wheels, and a rear caster.`;
   }
@@ -264,6 +264,8 @@ async function createConcept(requirements, engine, knowledgeContext) {
     `Robot name: ${requirements.robotName}`,
     `Design brief: ${requirements.designBrief || "No additional brief."}`,
     `Dimensions in meters and kilograms: ${JSON.stringify(requirements.dimensions)}`,
+    "Applied instruction context:",
+    ...instructionContext.map(({ type, source, guidance }) => `${type}:${source}: ${guidance}`),
     "Knowledge guidance to consider:",
     ...knowledgeContext.map(({ name, type, guidance }) => `${name} (${type}): ${guidance}`),
   ].join("\n");
@@ -273,16 +275,26 @@ async function createConcept(requirements, engine, knowledgeContext) {
 export async function designRobot(body) {
   const requirements = validateRequirements(body?.requirements);
   const knowledgeContext = readKnowledgeContext(body?.knowledgeContext);
+  const instructionContext = Array.isArray(body?.instructionContext)
+    ? body.instructionContext.filter(
+        (item) =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof item.source === "string" &&
+          typeof item.guidance === "string",
+      )
+    : [];
   const engine =
     typeof body?.options?.engine === "string"
       ? body.options.engine
       : process.env.DESIGN_AGENT_ENGINE || "claude-cli";
-  const concept = await createConcept(requirements, engine, knowledgeContext);
+  const concept = await createConcept(requirements, engine, knowledgeContext, instructionContext);
   return {
     robotName: requirements.robotName,
     engine,
     concept,
     knowledgeContext,
+    instructionContext,
     dimensions: requirements.dimensions,
     urdf: createUrdf(requirements),
     limitations: [

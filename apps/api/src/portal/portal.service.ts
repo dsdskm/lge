@@ -27,6 +27,8 @@ import type {
   Workflow,
   WorkflowRun,
   WorkflowRunStep,
+  Skill,
+  SkillInput,
 } from "@workflow/shared";
 import { DatabaseService } from "../database/database.service.js";
 import type { CreateWorkflowDto } from "./dto/create-workflow.dto.js";
@@ -75,6 +77,20 @@ type AgentCatalogRow = AgentInput & {
   isBuiltin: boolean;
 };
 type AgentCatalogDbRow = AgentCatalogRow;
+
+type SkillDbRow = {
+  id: string;
+  name: string;
+  description: string;
+  kind: "mapping" | "rest";
+  baseUrl: string | null;
+  executionPath: string | null;
+  httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+  inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
+  mapping: { target: string; source: string }[];
+  isActive: boolean;
+};
 
 function toIsoString(value: Date | string | null): string | null {
   if (value === null) return null;
@@ -221,21 +237,22 @@ function normalizeAgentSettings(
 
 function normalizeWorkflowDefinition(value: unknown): WorkflowDefinition {
   if (!isRecord(value) || !Array.isArray(value.stages) || value.stages.length === 0) {
-    return structuredClone(legacyWorkflowDefinition);
-  }
-  if (value.stages.length !== workflowStages.length) {
-    throw new Error("Stored workflow definition must contain all five stages.");
+    return structuredClone(emptyWorkflowDefinition);
   }
 
   const seen = new Set<string>();
-  const stages = value.stages.map((stage, index) => {
+  const seenStageIds = new Set<string>();
+  const stages = value.stages.map((stage): WorkflowDefinition["stages"][number] => {
     if (
       !isRecord(stage) ||
-      stage.id !== workflowStages[index]!.id ||
+      typeof stage.id !== "string" ||
+      !/^[a-z0-9][a-z0-9-]{0,80}$/.test(stage.id) ||
+      seenStageIds.has(stage.id) ||
       !Array.isArray(stage.nodes)
     ) {
-      throw new Error("Stored workflow stages are invalid or out of order.");
+      throw new BadRequestException("Stored workflow stage IDs must be unique and valid.");
     }
+    seenStageIds.add(stage.id);
     const nodes = stage.nodes.map((node): WorkflowNode => {
       if (!isRecord(node) || typeof node.id !== "string" || seen.has(node.id)) {
         throw new Error("Stored workflow node IDs must be unique strings.");
@@ -245,34 +262,32 @@ function normalizeWorkflowDefinition(value: unknown): WorkflowDefinition {
         if (typeof node.agent !== "string" || !/^[a-z0-9][a-z0-9-]{0,80}$/.test(node.agent)) {
           throw new Error(`Workflow Agent node ${node.id} has an invalid Agent ID.`);
         }
+        const customGuidance =
+          typeof node.customGuidance === "string"
+            ? node.customGuidance.trim().slice(0, 4000)
+            : "";
         return {
           id: node.id,
           kind: "agent",
           agent: node.agent,
-          inputMappings: normalizeMappings(node.inputMappings ?? [], "input mapping"),
+          customGuidance,
         };
       }
       if (
-        node.kind === "work" &&
-        typeof node.name === "string" &&
-        node.name.trim() &&
-        Array.isArray(node.mappings)
+        node.kind === "skill" &&
+        typeof node.skill === "string"
       ) {
-        const mappings = normalizeMappings(node.mappings, "work mapping");
-        if (mappings.length === 0) {
-          throw new BadRequestException(`Work node ${node.id} needs at least one mapping.`);
-        }
         return {
           id: node.id,
-          kind: "work",
-          name: node.name,
-          mappings,
+          kind: "skill",
+          skill: node.skill,
         };
       }
       throw new Error(`Workflow node ${node.id} is invalid.`);
     });
     return {
-      id: workflowStages[index]!.id,
+      id: stage.id,
+      name: typeof stage.name === "string" ? stage.name : undefined,
       nodes,
       knowledgeAgentIds: normalizeKnowledgeAgentIds(stage.knowledgeAgentIds),
     };
@@ -280,15 +295,6 @@ function normalizeWorkflowDefinition(value: unknown): WorkflowDefinition {
   const availableNodeIds = new Set<string>();
   for (const stage of stages) {
     for (const node of stage.nodes) {
-      const mappings = node.kind === "work" ? node.mappings : node.inputMappings;
-      for (const mapping of mappings) {
-        const parts = mapping.source.split(".");
-        if (parts[0] === "steps" && !availableNodeIds.has(parts[1]!)) {
-          throw new BadRequestException(
-            `Node ${node.id} must reference a previous node in its data mapping.`,
-          );
-        }
-      }
       availableNodeIds.add(node.id);
     }
   }
@@ -315,8 +321,11 @@ function normalizeKnowledgeAgentIds(value: unknown): KnowledgeAgentId[] {
 }
 
 function normalizeAgentInput(value: AgentInput): AgentInput {
-  if (!workflowStages.some((stage) => stage.id === value.stageId)) {
-    throw new BadRequestException("Agent stage type is invalid.");
+  if (
+    typeof value.stageId !== "string" ||
+    !/^[a-z0-9][a-z0-9-]{0,80}$/.test(value.stageId)
+  ) {
+    throw new BadRequestException("Agent stage ID is invalid.");
   }
   const name = value.name.trim();
   const description = value.description.trim();
@@ -349,6 +358,8 @@ function normalizeAgentInput(value: AgentInput): AgentInput {
     description,
     baseUrl: url.origin,
     executionPath: value.executionPath,
+    inputSchema: value.inputSchema ?? {},
+    outputSchema: value.outputSchema ?? {},
   };
 }
 
@@ -476,12 +487,13 @@ export class PortalService {
     const agent = normalizeAgentInput(value);
     const result = await this.database.query<AgentCatalogDbRow>(
       `INSERT INTO agent_catalog
-        (id, stage_id, name, description, base_url, execution_path)
-       VALUES ($1, $2, $3, $4, $5, $6)
+        (id, stage_id, name, description, base_url, execution_path, input_schema, output_schema)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
        RETURNING id, stage_id AS "stageId", name, description,
                  base_url AS "baseUrl", execution_path AS "executionPath",
+                 input_schema AS "inputSchema", output_schema AS "outputSchema",
                  is_builtin AS "isBuiltin"`,
-      [`custom-${randomUUID()}`, agent.stageId, agent.name, agent.description, agent.baseUrl, agent.executionPath],
+      [`custom-${randomUUID()}`, agent.stageId, agent.name, agent.description, agent.baseUrl, agent.executionPath, JSON.stringify(agent.inputSchema ?? {}), JSON.stringify(agent.outputSchema ?? {})],
     );
     return this.checkAgentAvailability(result.rows[0]!);
   }
@@ -494,6 +506,8 @@ export class PortalService {
       description: value.description ?? current.description,
       baseUrl: value.baseUrl ?? current.baseUrl,
       executionPath: value.executionPath ?? current.executionPath,
+      inputSchema: value.inputSchema ?? current.inputSchema,
+      outputSchema: value.outputSchema ?? current.outputSchema,
     });
     if (agent.stageId !== current.stageId) {
       await this.assertAgentNotUsedOutsideStage(id, agent.stageId);
@@ -501,12 +515,14 @@ export class PortalService {
     const result = await this.database.query<AgentCatalogDbRow>(
       `UPDATE agent_catalog
        SET stage_id = $2, name = $3, description = $4, base_url = $5,
-           execution_path = $6, updated_at = NOW()
+           execution_path = $6, input_schema=$7::jsonb, output_schema=$8::jsonb,
+           updated_at = NOW()
        WHERE id = $1 AND is_active = TRUE
        RETURNING id, stage_id AS "stageId", name, description,
                  base_url AS "baseUrl", execution_path AS "executionPath",
+                 input_schema AS "inputSchema", output_schema AS "outputSchema",
                  is_builtin AS "isBuiltin"`,
-      [id, agent.stageId, agent.name, agent.description, agent.baseUrl, agent.executionPath],
+      [id, agent.stageId, agent.name, agent.description, agent.baseUrl, agent.executionPath, JSON.stringify(agent.inputSchema ?? {}), JSON.stringify(agent.outputSchema ?? {})],
     );
     if (result.rowCount === 0) throw new NotFoundException("Agent not found.");
     return this.checkAgentAvailability(result.rows[0]!);
@@ -525,10 +541,126 @@ export class PortalService {
     return { deleted: true };
   }
 
+  async listSkills(): Promise<Skill[]> {
+    const result = await this.database.query<{
+      id: string;
+      name: string;
+      description: string;
+      kind: "mapping" | "rest";
+      baseUrl: string | null;
+      executionPath: string | null;
+      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+      inputSchema: Record<string, unknown>;
+      outputSchema: Record<string, unknown>;
+      mapping: { target: string; source: string }[];
+      isActive: boolean;
+    }>(`
+      SELECT id, name, description, kind,
+             base_url AS "baseUrl", execution_path AS "executionPath",
+             http_method AS "httpMethod", input_schema AS "inputSchema",
+             output_schema AS "outputSchema", mapping, is_active AS "isActive"
+      FROM skill_catalog
+      WHERE is_active = TRUE
+      ORDER BY created_at, id
+    `);
+    return result.rows;
+  }
+
+  async createSkill(value: SkillInput): Promise<Skill> {
+    const skill = this.normalizeSkill(value);
+    const id = `skill-${randomUUID()}`;
+    const result = await this.database.query<{
+      id: string;
+      name: string;
+      description: string;
+      kind: "mapping" | "rest";
+      baseUrl: string | null;
+      executionPath: string | null;
+      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+      inputSchema: Record<string, unknown>;
+      outputSchema: Record<string, unknown>;
+      mapping: { target: string; source: string }[];
+      isActive: boolean;
+    }>(`
+      INSERT INTO skill_catalog
+        (id, name, description, kind, base_url, execution_path, http_method,
+         input_schema, output_schema, mapping)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb)
+      RETURNING id, name, description, kind,
+                base_url AS "baseUrl", execution_path AS "executionPath",
+                http_method AS "httpMethod", input_schema AS "inputSchema",
+                output_schema AS "outputSchema", mapping,
+                is_active AS "isActive"
+    `, [
+      id, skill.name, skill.description, skill.kind, skill.baseUrl,
+      skill.executionPath, skill.httpMethod,
+      JSON.stringify(skill.inputSchema), JSON.stringify(skill.outputSchema),
+      JSON.stringify(skill.mapping),
+    ]);
+    return result.rows[0]!;
+  }
+
+  async updateSkill(id: string, value: Partial<SkillInput>): Promise<Skill> {
+    const current = await this.getActiveSkill(id);
+    const skill = this.normalizeSkill({
+      name: value.name ?? current.name,
+      description: value.description ?? current.description,
+      kind: value.kind ?? current.kind,
+      baseUrl: value.baseUrl ?? current.baseUrl ?? undefined,
+      executionPath: value.executionPath ?? current.executionPath ?? undefined,
+      httpMethod: value.httpMethod ?? current.httpMethod,
+      inputSchema: value.inputSchema ?? current.inputSchema,
+      outputSchema: value.outputSchema ?? current.outputSchema,
+      mapping: value.mapping ?? current.mapping,
+    });
+    const result = await this.database.query<{
+      id: string;
+      name: string;
+      description: string;
+      kind: "mapping" | "rest";
+      baseUrl: string | null;
+      executionPath: string | null;
+      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+      inputSchema: Record<string, unknown>;
+      outputSchema: Record<string, unknown>;
+      mapping: { target: string; source: string }[];
+      isActive: boolean;
+    }>(`
+      UPDATE skill_catalog
+      SET name=$2, description=$3, kind=$4, base_url=$5, execution_path=$6,
+          http_method=$7, input_schema=$8::jsonb, output_schema=$9::jsonb,
+          mapping=$10::jsonb, updated_at=NOW()
+      WHERE id=$1 AND is_active=TRUE
+      RETURNING id, name, description, kind,
+                base_url AS "baseUrl", execution_path AS "executionPath",
+                http_method AS "httpMethod", input_schema AS "inputSchema",
+                output_schema AS "outputSchema", mapping,
+                is_active AS "isActive"
+    `, [
+      id, skill.name, skill.description, skill.kind, skill.baseUrl,
+      skill.executionPath, skill.httpMethod,
+      JSON.stringify(skill.inputSchema), JSON.stringify(skill.outputSchema),
+      JSON.stringify(skill.mapping),
+    ]);
+    if (result.rowCount === 0) throw new NotFoundException("Skill not found.");
+    return result.rows[0]!;
+  }
+
+  async deleteSkill(id: string): Promise<{ deleted: true }> {
+    await this.getActiveSkill(id);
+    const result = await this.database.query(
+      "UPDATE skill_catalog SET is_active=FALSE, updated_at=NOW() WHERE id=$1 AND is_active=TRUE",
+      [id],
+    );
+    if (result.rowCount === 0) throw new NotFoundException("Skill not found.");
+    return { deleted: true };
+  }
+
   private async getAgentCatalog(): Promise<AgentCatalogRow[]> {
     const result = await this.database.query<AgentCatalogDbRow>(
       `SELECT id, stage_id AS "stageId", name, description,
               base_url AS "baseUrl", execution_path AS "executionPath",
+              input_schema AS "inputSchema", output_schema AS "outputSchema",
               is_builtin AS "isBuiltin"
        FROM agent_catalog
        WHERE is_active = TRUE
@@ -541,6 +673,7 @@ export class PortalService {
     const result = await this.database.query<AgentCatalogDbRow>(
       `SELECT id, stage_id AS "stageId", name, description,
               base_url AS "baseUrl", execution_path AS "executionPath",
+              input_schema AS "inputSchema", output_schema AS "outputSchema",
               is_builtin AS "isBuiltin"
        FROM agent_catalog
        WHERE id = $1 AND is_active = TRUE`,
@@ -548,6 +681,80 @@ export class PortalService {
     );
     if (result.rowCount === 0) throw new NotFoundException("Agent not found.");
     return result.rows[0]!;
+  }
+
+  private async getActiveSkill(id: string): Promise<Skill> {
+    const result = await this.database.query<{
+      id: string;
+      name: string;
+      description: string;
+      kind: "mapping" | "rest";
+      baseUrl: string | null;
+      executionPath: string | null;
+      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+      inputSchema: Record<string, unknown>;
+      outputSchema: Record<string, unknown>;
+      mapping: { target: string; source: string }[];
+      isActive: boolean;
+    }>(`
+      SELECT id, name, description, kind,
+             base_url AS "baseUrl", execution_path AS "executionPath",
+             http_method AS "httpMethod", input_schema AS "inputSchema",
+             output_schema AS "outputSchema", mapping,
+             is_active AS "isActive"
+      FROM skill_catalog
+      WHERE id=$1 AND is_active=TRUE
+    `, [id]);
+    if (result.rowCount === 0) throw new NotFoundException("Skill not found.");
+    return result.rows[0]!;
+  }
+
+  private normalizeSkill(value: SkillInput): Skill {
+    const name = value.name?.trim() ?? "";
+    if (!name || name.length > 80) {
+      throw new BadRequestException("Skill name is invalid.");
+    }
+    if (value.kind !== "mapping" && value.kind !== "rest") {
+      throw new BadRequestException("Skill kind is invalid.");
+    }
+    let baseUrl: string | null = null;
+    let executionPath: string | null = null;
+    if (value.kind === "rest") {
+      if (!value.baseUrl || !value.executionPath) {
+        throw new BadRequestException("REST Skill requires a base URL and execution path.");
+      }
+      try {
+        const url = new URL(value.baseUrl);
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+          throw new Error();
+        }
+        baseUrl = url.origin;
+      } catch {
+        throw new BadRequestException("REST Skill base URL is invalid.");
+      }
+      if (!/^\/(?:[A-Za-z0-9._~-]+\/?)*$/.test(value.executionPath)) {
+        throw new BadRequestException("REST Skill execution path is invalid.");
+      }
+      executionPath = value.executionPath;
+    }
+    return {
+      id: "",
+      name,
+      description: value.description?.trim() ?? "",
+      kind: value.kind,
+      baseUrl,
+      executionPath,
+      httpMethod: value.httpMethod ?? "POST",
+      inputSchema: value.inputSchema ?? {},
+      outputSchema: value.outputSchema ?? {},
+      mapping: (value.mapping ?? []).filter((item) =>
+        typeof item.target === "string" &&
+        item.target.trim() &&
+        typeof item.source === "string" &&
+        item.source.trim()
+      ),
+      isActive: true,
+    };
   }
 
   private async checkAgentAvailability(
@@ -623,10 +830,8 @@ export class PortalService {
         if (!agent) {
           throw new BadRequestException(`Agent "${node.agent}" is not registered.`);
         }
-        if (agent.stageId !== stage.id) {
-          throw new BadRequestException(
-            `${agent.name} can only be placed in its ${agent.stageId} stage.`,
-          );
+        if (!stage.id || stage.id.trim().length === 0) {
+          throw new BadRequestException("Workflow stage ID is required.");
         }
       }
     }
@@ -696,6 +901,32 @@ export class PortalService {
     return settings;
   }
 
+  async getCommonAgentGuidance(): Promise<{ guidance: string }> {
+    const result = await this.database.query<{ guidance: string }>(
+      `SELECT guidance
+       FROM agent_common_guidance
+       WHERE id = 'default'`,
+    );
+    return { guidance: result.rows[0]?.guidance ?? "" };
+  }
+
+  async updateCommonAgentGuidance(value: unknown): Promise<{ guidance: string }> {
+    if (typeof value !== "string" || value.length > 4000) {
+      throw new BadRequestException(
+        "Common Agent guidance must be a string of 4000 characters or fewer.",
+      );
+    }
+    const guidance = value.trim();
+    await this.database.query(
+      `INSERT INTO agent_common_guidance (id, guidance, updated_at)
+       VALUES ('default', $1, NOW())
+       ON CONFLICT (id)
+       DO UPDATE SET guidance = EXCLUDED.guidance, updated_at = NOW()`,
+      [guidance],
+    );
+    return { guidance };
+  }
+
   async getDashboard(): Promise<DashboardData> {
     const [workflows, recentRuns] = await Promise.all([
       this.listWorkflows(),
@@ -742,6 +973,15 @@ export class PortalService {
       ],
     );
     return mapWorkflow(result.rows[0]!);
+  }
+
+  async deleteWorkflow(workflowId: string): Promise<{ deleted: true }> {
+    const result = await this.database.query(
+      "DELETE FROM workflows WHERE id = $1",
+      [workflowId],
+    );
+    if (result.rowCount === 0) throw new NotFoundException("Workflow not found.");
+    return { deleted: true };
   }
 
   async updateWorkflowDefinition(
@@ -827,6 +1067,8 @@ export class PortalService {
     }
 
     const agentOptions = await this.getAgentSettings();
+    const commonGuidance =
+      (await this.getCommonAgentGuidance()).guidance;
     const runId = randomUUID();
     await this.database.query(
       `INSERT INTO workflow_runs
@@ -836,6 +1078,8 @@ export class PortalService {
     );
 
     const agentsById = new Map(agentCatalog.map((agent) => [agent.id, agent]));
+    const skills = await this.listSkills();
+    const skillsById = new Map(skills.map((skill) => [skill.id, skill]));
     const outputs: PrototypeRunOutput = { steps: {} };
     let sequence = 0;
 
@@ -853,23 +1097,43 @@ export class PortalService {
       for (const node of stage.nodes) {
         sequence += 1;
         const stepId = randomUUID();
-        const stageLabel = workflowStages.find((item) => item.id === stage.id)!.label;
+        const templateStage = workflowStages.find((item) => item.id === stage.id);
+        const stageLabel = stage.name ?? templateStage?.label ?? stage.id;
         const agent = node.kind === "agent" ? agentsById.get(node.agent) : undefined;
+        const skill = node.kind === "skill" ? skillsById.get(node.skill) : undefined;
         const agentName =
           node.kind === "agent"
             ? `${stageLabel} · ${agent!.name}`
-            : `${stageLabel} · Work: ${node.name}`;
+            : `${stageLabel} · Skill: ${skill?.name ?? node.skill}`;
         const stepStartedAt = new Date().toISOString();
         let stepInput: Record<string, unknown> = {};
 
         try {
           let stepOutput: Record<string, unknown>;
-          if (node.kind === "work") {
-            stepInput = { mappings: node.mappings };
+          if (node.kind === "skill") {
+            if (!skill) throw new Error(`Skill "${node.skill}" is not registered.`);
+            stepInput = { kind: skill.kind };
             stepOutput = {};
-            for (const mapping of node.mappings) {
-              const value = getPath(mapping.source, input, outputs.steps ?? {});
-              setPath(stepOutput, mapping.target, value);
+            if (skill.kind === "mapping") {
+              for (const mapping of skill.mapping) {
+                const value = getPath(mapping.source, input, outputs.steps ?? {});
+                setPath(stepOutput, mapping.target, value);
+              }
+            } else {
+              const response = await fetch(
+                `${skill.baseUrl!.replace(/\/$/, "")}${skill.executionPath}`,
+                {
+                  method: skill.httpMethod,
+                  headers: skill.httpMethod === "GET"
+                    ? undefined
+                    : { "content-type": "application/json" },
+                  body: skill.httpMethod === "GET" ? undefined : JSON.stringify(stepInput),
+                  signal: AbortSignal.timeout(15000),
+                },
+              );
+              if (!response.ok) throw new Error(`Skill REST call failed with HTTP ${response.status}.`);
+              const responseBody = await response.json().catch(() => ({}));
+              stepOutput = isRecord(responseBody) ? responseBody : { data: responseBody };
             }
           } else {
             const designOutput = outputs.design;
@@ -911,12 +1175,26 @@ export class PortalService {
             if (builtin) {
               stepInput.options = agentOptions[builtin.id];
             }
-            for (const mapping of node.inputMappings) {
-              const value = getPath(mapping.source, input, outputs.steps ?? {});
-              setPath(stepInput, mapping.target, value);
-            }
             if (knowledgeContext.length > 0) {
               stepInput.knowledgeContext = knowledgeContext;
+            }
+            if (commonGuidance) {
+              stepInput.commonGuidance = commonGuidance;
+            }
+            const customGuidance =
+              node.kind === "agent" ? node.customGuidance?.trim() ?? "" : "";
+            if (customGuidance) {
+              stepInput.customGuidance = customGuidance;
+            }
+            if (commonGuidance || customGuidance) {
+              stepInput.instructionContext = [
+                ...(commonGuidance
+                  ? [{ type: "common", source: "Agent 공통 지침", guidance: commonGuidance }]
+                  : []),
+                ...(customGuidance
+                  ? [{ type: "custom", source: `${stageLabel} · ${agent!.name}`, guidance: customGuidance }]
+                  : []),
+              ];
             }
             stepOutput = await this.callAgent(
               `${agent!.baseUrl.replace(/\/$/, "")}${agent!.executionPath}`,
@@ -931,6 +1209,25 @@ export class PortalService {
             if (stage.id === "validation" && stepOutput.valid !== true) {
               throw new Error("URDF validation did not pass.");
             }
+            stepOutput.evidence = {
+              stageId: stage.id,
+              stageName: stageLabel,
+              agentId: node.agent,
+              agentName: agent!.name,
+              appliedInstructions: [
+                ...(commonGuidance
+                  ? [{ source: "공통 지침", guidance: commonGuidance }]
+                  : []),
+                ...(node.customGuidance?.trim()
+                  ? [{ source: "단계 커스텀 지침", guidance: node.customGuidance.trim() }]
+                  : []),
+                ...knowledgeContext.map(({ name, guidance }) => ({
+                  source: name,
+                  guidance,
+                })),
+              ],
+              inputFields: Object.keys(stepInput).sort(),
+            };
           }
 
           await this.database.query(

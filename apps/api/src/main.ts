@@ -16,7 +16,20 @@ async function bootstrap() {
   );
   const config = app.get(ConfigService);
   const port = Number(config.get("API_PORT", "4310"));
-  await app.listen(port, "127.0.0.1");
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    try {
+      await app.listen(port, "127.0.0.1");
+      break;
+    } catch (error) {
+      const isAddressInUse =
+        (error as NodeJS.ErrnoException).code === "EADDRINUSE";
+      if (!isAddressInUse || attempt === 10) throw error;
+      console.warn(
+        `Port ${port} is busy; retrying API startup (${attempt}/10)...`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
   console.log(`Workflow API listening on http://127.0.0.1:${port}`);
 }
 

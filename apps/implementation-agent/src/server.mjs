@@ -67,6 +67,18 @@ export function implement(body) {
   const knowledgeNotes = knowledgeContext.length
     ? knowledgeContext.map((agent) => `- **${agent.name} (${agent.type}):** ${agent.guidance}`).join("\n")
     : "- No Knowledge Agent profiles were connected for this stage.";
+  const instructionContext = Array.isArray(body?.instructionContext)
+    ? body.instructionContext.filter(
+        (item) =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof item.source === "string" &&
+          typeof item.guidance === "string",
+      )
+    : [];
+  const instructionNotes = instructionContext.length
+    ? instructionContext.map((item) => `- **${item.source}:** ${item.guidance}`).join("\n")
+    : "- No common or custom Agent instructions were configured.";
   const wheelJoints = model.joints
     .filter((joint) => /wheel/i.test(joint["@name"] ?? ""))
     .map((joint) => joint["@name"]);
@@ -150,6 +162,10 @@ Add a \`ros2_control\` block and a hardware interface plugin for the target moto
 ## Knowledge guidance
 
 ${knowledgeNotes}
+
+## Applied instructions
+
+${instructionNotes}
 `,
     },
   ];
@@ -160,6 +176,7 @@ ${knowledgeNotes}
     packageName,
     rosDistro,
     knowledgeContext,
+    instructionContext,
     wheelJoints: { left: leftWheel, right: rightWheel },
     geometry,
     files,
