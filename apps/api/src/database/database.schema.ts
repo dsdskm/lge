@@ -83,7 +83,8 @@ export const databaseSchema = `
 
   ALTER TABLE agent_catalog
     ADD COLUMN IF NOT EXISTS input_schema JSONB NOT NULL DEFAULT '{}'::jsonb,
-    ADD COLUMN IF NOT EXISTS output_schema JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ADD COLUMN IF NOT EXISTS output_schema JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS guidance TEXT NOT NULL DEFAULT '';
 
   CREATE TABLE IF NOT EXISTS skill_catalog (
     id TEXT PRIMARY KEY,
@@ -93,7 +94,7 @@ export const databaseSchema = `
     base_url TEXT,
     execution_path TEXT,
     http_method TEXT NOT NULL DEFAULT 'POST'
-      CHECK (http_method IN ('GET', 'POST', 'PUT', 'PATCH')),
+      CHECK (http_method IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')),
     input_schema JSONB NOT NULL DEFAULT '{}'::jsonb,
     output_schema JSONB NOT NULL DEFAULT '{}'::jsonb,
     mapping JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -101,6 +102,18 @@ export const databaseSchema = `
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  ALTER TABLE skill_catalog
+    ADD COLUMN IF NOT EXISTS rest_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS guidance TEXT NOT NULL DEFAULT '';
+
+  -- 기존 DB 는 DELETE 메서드를 허용하지 않는 CHECK 가 남아 있으므로 교체한다.
+  DO $$
+  BEGIN
+    ALTER TABLE skill_catalog DROP CONSTRAINT IF EXISTS skill_catalog_http_method_check;
+    ALTER TABLE skill_catalog ADD CONSTRAINT skill_catalog_http_method_check
+      CHECK (http_method IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE'));
+  END $$;
 
   CREATE INDEX IF NOT EXISTS idx_runs_workflow_started
     ON workflow_runs(workflow_id, started_at DESC);

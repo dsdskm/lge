@@ -7,6 +7,7 @@ const navigation = [
   { id: "workflows", href: "/workflows", label: "Workflows" },
   { id: "agents", href: "/agents", label: "Agents" },
   { id: "skills", href: "/skills", label: "Skills" },
+  { id: "llm", href: "/llm", label: "LLM" },
   { id: "runs", href: "/runs", label: "실행 이력" },
 ] as const;
 

@@ -7,7 +7,7 @@
     "dev": "pnpm build && node dist/apps/api/src/main.js",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/apps/api/src/main.js",
-    "test": "pnpm build && node --test dist/apps/api/src/portal/dto.test.js"
+    "test": "pnpm build && node --test dist/apps/api/src/portal/dto.test.js dist/apps/api/src/llm/llm.test.js dist/apps/api/src/llm/llm-run.test.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.11",
@@ -17,9 +17,11 @@
     "@workflow/shared": "workspace:*",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
+    "openai": "7.57.0",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2"
+    "rxjs": "^7.8.2",
+    "undici": "8.12.4"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

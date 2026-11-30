@@ -10,6 +10,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     pathname.startsWith("/workflows") ? "workflows"
       : pathname.startsWith("/agents") ? "agents"
         : pathname.startsWith("/skills") ? "skills"
+          : pathname.startsWith("/llm") ? "llm"
           : pathname.startsWith("/runs") ? "runs"
             : "overview";
 

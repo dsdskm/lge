@@ -19,6 +19,7 @@ import type {
   AgentSettingsMap,
   DashboardData,
   KnowledgeAgentId,
+  SkillRestConfig,
   PrototypeRunInput,
   PrototypeRunOutput,
   WorkflowDefinition,
@@ -31,6 +32,14 @@ import type {
   SkillInput,
 } from "@workflow/shared";
 import { DatabaseService } from "../database/database.service.js";
+import {
+  DEFAULT_REST_CONFIG,
+  EXECUTION_PATH_PATTERN,
+  SKILL_HTTP_METHODS,
+  normalizeGuidance,
+  normalizeRestConfig,
+  readRestConfig,
+} from "./skill-rest-config.js";
 import type { CreateWorkflowDto } from "./dto/create-workflow.dto.js";
 import type { UpdateWorkflowDefinitionDto } from "./dto/workflow-definition.dto.js";
 
@@ -75,22 +84,26 @@ type AgentSettingsRow = { agentId: string; settings: unknown };
 type AgentCatalogRow = AgentInput & {
   id: string;
   isBuiltin: boolean;
+  guidance: string;
 };
 type AgentCatalogDbRow = AgentCatalogRow;
 
-type SkillDbRow = {
-  id: string;
-  name: string;
-  description: string;
-  kind: "mapping" | "rest";
-  baseUrl: string | null;
-  executionPath: string | null;
-  httpMethod: "GET" | "POST" | "PUT" | "PATCH";
-  inputSchema: Record<string, unknown>;
-  outputSchema: Record<string, unknown>;
-  mapping: { target: string; source: string }[];
-  isActive: boolean;
-};
+type SkillDbRow = Omit<Skill, "restConfig"> & { restConfig: unknown };
+
+const SKILL_COLUMNS = `id, name, description, guidance, kind,
+  base_url AS "baseUrl", execution_path AS "executionPath",
+  http_method AS "httpMethod", rest_config AS "restConfig",
+  input_schema AS "inputSchema", output_schema AS "outputSchema",
+  mapping, is_active AS "isActive"`;
+
+function toSkill(row: SkillDbRow): Skill {
+  return {
+    ...row,
+    guidance: row.guidance ?? "",
+    restConfig: readRestConfig(row.restConfig),
+    mapping: row.mapping ?? [],
+  };
+}
 
 function toIsoString(value: Date | string | null): string | null {
   if (value === null) return null;
@@ -329,8 +342,12 @@ function normalizeAgentInput(value: AgentInput): AgentInput {
   }
   const name = value.name.trim();
   const description = value.description.trim();
+  const guidance = (value.guidance ?? "").trim();
   if (!name || name.length > 80 || description.length > 500) {
     throw new BadRequestException("Agent name or description is invalid.");
+  }
+  if (guidance.length > 4000) {
+    throw new BadRequestException("Agent guidance must be 4000 characters or fewer.");
   }
   let url: URL;
   try {
@@ -356,6 +373,7 @@ function normalizeAgentInput(value: AgentInput): AgentInput {
     stageId: value.stageId,
     name,
     description,
+    guidance,
     baseUrl: url.origin,
     executionPath: value.executionPath,
     inputSchema: value.inputSchema ?? {},
@@ -487,13 +505,13 @@ export class PortalService {
     const agent = normalizeAgentInput(value);
     const result = await this.database.query<AgentCatalogDbRow>(
       `INSERT INTO agent_catalog
-        (id, stage_id, name, description, base_url, execution_path, input_schema, output_schema)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
-       RETURNING id, stage_id AS "stageId", name, description,
+        (id, stage_id, name, description, guidance, base_url, execution_path, input_schema, output_schema)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+       RETURNING id, stage_id AS "stageId", name, description, guidance,
                  base_url AS "baseUrl", execution_path AS "executionPath",
                  input_schema AS "inputSchema", output_schema AS "outputSchema",
                  is_builtin AS "isBuiltin"`,
-      [`custom-${randomUUID()}`, agent.stageId, agent.name, agent.description, agent.baseUrl, agent.executionPath, JSON.stringify(agent.inputSchema ?? {}), JSON.stringify(agent.outputSchema ?? {})],
+      [`custom-${randomUUID()}`, agent.stageId, agent.name, agent.description, agent.guidance ?? "", agent.baseUrl, agent.executionPath, JSON.stringify(agent.inputSchema ?? {}), JSON.stringify(agent.outputSchema ?? {})],
     );
     return this.checkAgentAvailability(result.rows[0]!);
   }
@@ -504,6 +522,7 @@ export class PortalService {
       stageId: value.stageId ?? current.stageId,
       name: value.name ?? current.name,
       description: value.description ?? current.description,
+      guidance: value.guidance ?? current.guidance,
       baseUrl: value.baseUrl ?? current.baseUrl,
       executionPath: value.executionPath ?? current.executionPath,
       inputSchema: value.inputSchema ?? current.inputSchema,
@@ -514,15 +533,15 @@ export class PortalService {
     }
     const result = await this.database.query<AgentCatalogDbRow>(
       `UPDATE agent_catalog
-       SET stage_id = $2, name = $3, description = $4, base_url = $5,
-           execution_path = $6, input_schema=$7::jsonb, output_schema=$8::jsonb,
+       SET stage_id = $2, name = $3, description = $4, guidance = $5, base_url = $6,
+           execution_path = $7, input_schema=$8::jsonb, output_schema=$9::jsonb,
            updated_at = NOW()
        WHERE id = $1 AND is_active = TRUE
-       RETURNING id, stage_id AS "stageId", name, description,
+       RETURNING id, stage_id AS "stageId", name, description, guidance,
                  base_url AS "baseUrl", execution_path AS "executionPath",
                  input_schema AS "inputSchema", output_schema AS "outputSchema",
                  is_builtin AS "isBuiltin"`,
-      [id, agent.stageId, agent.name, agent.description, agent.baseUrl, agent.executionPath, JSON.stringify(agent.inputSchema ?? {}), JSON.stringify(agent.outputSchema ?? {})],
+      [id, agent.stageId, agent.name, agent.description, agent.guidance ?? "", agent.baseUrl, agent.executionPath, JSON.stringify(agent.inputSchema ?? {}), JSON.stringify(agent.outputSchema ?? {})],
     );
     if (result.rowCount === 0) throw new NotFoundException("Agent not found.");
     return this.checkAgentAvailability(result.rows[0]!);
@@ -542,62 +561,31 @@ export class PortalService {
   }
 
   async listSkills(): Promise<Skill[]> {
-    const result = await this.database.query<{
-      id: string;
-      name: string;
-      description: string;
-      kind: "mapping" | "rest";
-      baseUrl: string | null;
-      executionPath: string | null;
-      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
-      inputSchema: Record<string, unknown>;
-      outputSchema: Record<string, unknown>;
-      mapping: { target: string; source: string }[];
-      isActive: boolean;
-    }>(`
-      SELECT id, name, description, kind,
-             base_url AS "baseUrl", execution_path AS "executionPath",
-             http_method AS "httpMethod", input_schema AS "inputSchema",
-             output_schema AS "outputSchema", mapping, is_active AS "isActive"
+    const result = await this.database.query<SkillDbRow>(`
+      SELECT ${SKILL_COLUMNS}
       FROM skill_catalog
       WHERE is_active = TRUE
       ORDER BY created_at, id
     `);
-    return result.rows;
+    return result.rows.map(toSkill);
   }
 
   async createSkill(value: SkillInput): Promise<Skill> {
     const skill = this.normalizeSkill(value);
     const id = `skill-${randomUUID()}`;
-    const result = await this.database.query<{
-      id: string;
-      name: string;
-      description: string;
-      kind: "mapping" | "rest";
-      baseUrl: string | null;
-      executionPath: string | null;
-      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
-      inputSchema: Record<string, unknown>;
-      outputSchema: Record<string, unknown>;
-      mapping: { target: string; source: string }[];
-      isActive: boolean;
-    }>(`
+    const result = await this.database.query<SkillDbRow>(`
       INSERT INTO skill_catalog
-        (id, name, description, kind, base_url, execution_path, http_method,
-         input_schema, output_schema, mapping)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb)
-      RETURNING id, name, description, kind,
-                base_url AS "baseUrl", execution_path AS "executionPath",
-                http_method AS "httpMethod", input_schema AS "inputSchema",
-                output_schema AS "outputSchema", mapping,
-                is_active AS "isActive"
+        (id, name, description, guidance, kind, base_url, execution_path, http_method,
+         rest_config, input_schema, output_schema, mapping)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb)
+      RETURNING ${SKILL_COLUMNS}
     `, [
-      id, skill.name, skill.description, skill.kind, skill.baseUrl,
-      skill.executionPath, skill.httpMethod,
+      id, skill.name, skill.description, skill.guidance, skill.kind, skill.baseUrl,
+      skill.executionPath, skill.httpMethod, JSON.stringify(skill.restConfig),
       JSON.stringify(skill.inputSchema), JSON.stringify(skill.outputSchema),
       JSON.stringify(skill.mapping),
     ]);
-    return result.rows[0]!;
+    return toSkill(result.rows[0]!);
   }
 
   async updateSkill(id: string, value: Partial<SkillInput>): Promise<Skill> {
@@ -605,45 +593,31 @@ export class PortalService {
     const skill = this.normalizeSkill({
       name: value.name ?? current.name,
       description: value.description ?? current.description,
+      guidance: value.guidance ?? current.guidance,
       kind: value.kind ?? current.kind,
       baseUrl: value.baseUrl ?? current.baseUrl ?? undefined,
       executionPath: value.executionPath ?? current.executionPath ?? undefined,
       httpMethod: value.httpMethod ?? current.httpMethod,
+      restConfig: { ...current.restConfig, ...(value.restConfig ?? {}) },
       inputSchema: value.inputSchema ?? current.inputSchema,
       outputSchema: value.outputSchema ?? current.outputSchema,
       mapping: value.mapping ?? current.mapping,
     });
-    const result = await this.database.query<{
-      id: string;
-      name: string;
-      description: string;
-      kind: "mapping" | "rest";
-      baseUrl: string | null;
-      executionPath: string | null;
-      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
-      inputSchema: Record<string, unknown>;
-      outputSchema: Record<string, unknown>;
-      mapping: { target: string; source: string }[];
-      isActive: boolean;
-    }>(`
+    const result = await this.database.query<SkillDbRow>(`
       UPDATE skill_catalog
-      SET name=$2, description=$3, kind=$4, base_url=$5, execution_path=$6,
-          http_method=$7, input_schema=$8::jsonb, output_schema=$9::jsonb,
-          mapping=$10::jsonb, updated_at=NOW()
+      SET name=$2, description=$3, guidance=$4, kind=$5, base_url=$6, execution_path=$7,
+          http_method=$8, rest_config=$9::jsonb, input_schema=$10::jsonb,
+          output_schema=$11::jsonb, mapping=$12::jsonb, updated_at=NOW()
       WHERE id=$1 AND is_active=TRUE
-      RETURNING id, name, description, kind,
-                base_url AS "baseUrl", execution_path AS "executionPath",
-                http_method AS "httpMethod", input_schema AS "inputSchema",
-                output_schema AS "outputSchema", mapping,
-                is_active AS "isActive"
+      RETURNING ${SKILL_COLUMNS}
     `, [
-      id, skill.name, skill.description, skill.kind, skill.baseUrl,
-      skill.executionPath, skill.httpMethod,
+      id, skill.name, skill.description, skill.guidance, skill.kind, skill.baseUrl,
+      skill.executionPath, skill.httpMethod, JSON.stringify(skill.restConfig),
       JSON.stringify(skill.inputSchema), JSON.stringify(skill.outputSchema),
       JSON.stringify(skill.mapping),
     ]);
     if (result.rowCount === 0) throw new NotFoundException("Skill not found.");
-    return result.rows[0]!;
+    return toSkill(result.rows[0]!);
   }
 
   async deleteSkill(id: string): Promise<{ deleted: true }> {
@@ -658,7 +632,7 @@ export class PortalService {
 
   private async getAgentCatalog(): Promise<AgentCatalogRow[]> {
     const result = await this.database.query<AgentCatalogDbRow>(
-      `SELECT id, stage_id AS "stageId", name, description,
+      `SELECT id, stage_id AS "stageId", name, description, guidance,
               base_url AS "baseUrl", execution_path AS "executionPath",
               input_schema AS "inputSchema", output_schema AS "outputSchema",
               is_builtin AS "isBuiltin"
@@ -671,7 +645,7 @@ export class PortalService {
 
   private async getActiveAgent(id: string): Promise<AgentCatalogRow> {
     const result = await this.database.query<AgentCatalogDbRow>(
-      `SELECT id, stage_id AS "stageId", name, description,
+      `SELECT id, stage_id AS "stageId", name, description, guidance,
               base_url AS "baseUrl", execution_path AS "executionPath",
               input_schema AS "inputSchema", output_schema AS "outputSchema",
               is_builtin AS "isBuiltin"
@@ -684,29 +658,13 @@ export class PortalService {
   }
 
   private async getActiveSkill(id: string): Promise<Skill> {
-    const result = await this.database.query<{
-      id: string;
-      name: string;
-      description: string;
-      kind: "mapping" | "rest";
-      baseUrl: string | null;
-      executionPath: string | null;
-      httpMethod: "GET" | "POST" | "PUT" | "PATCH";
-      inputSchema: Record<string, unknown>;
-      outputSchema: Record<string, unknown>;
-      mapping: { target: string; source: string }[];
-      isActive: boolean;
-    }>(`
-      SELECT id, name, description, kind,
-             base_url AS "baseUrl", execution_path AS "executionPath",
-             http_method AS "httpMethod", input_schema AS "inputSchema",
-             output_schema AS "outputSchema", mapping,
-             is_active AS "isActive"
+    const result = await this.database.query<SkillDbRow>(`
+      SELECT ${SKILL_COLUMNS}
       FROM skill_catalog
       WHERE id=$1 AND is_active=TRUE
     `, [id]);
     if (result.rowCount === 0) throw new NotFoundException("Skill not found.");
-    return result.rows[0]!;
+    return toSkill(result.rows[0]!);
   }
 
   private normalizeSkill(value: SkillInput): Skill {
@@ -719,6 +677,8 @@ export class PortalService {
     }
     let baseUrl: string | null = null;
     let executionPath: string | null = null;
+    let restConfig: SkillRestConfig = { ...DEFAULT_REST_CONFIG, headers: {}, queryParams: {} };
+    const httpMethod = value.httpMethod ?? "POST";
     if (value.kind === "rest") {
       if (!value.baseUrl || !value.executionPath) {
         throw new BadRequestException("REST Skill requires a base URL and execution path.");
@@ -732,19 +692,25 @@ export class PortalService {
       } catch {
         throw new BadRequestException("REST Skill base URL is invalid.");
       }
-      if (!/^\/(?:[A-Za-z0-9._~-]+\/?)*$/.test(value.executionPath)) {
+      if (!EXECUTION_PATH_PATTERN.test(value.executionPath)) {
         throw new BadRequestException("REST Skill execution path is invalid.");
       }
       executionPath = value.executionPath;
+      if (!SKILL_HTTP_METHODS.includes(httpMethod)) {
+        throw new BadRequestException("REST Skill HTTP method is invalid.");
+      }
+      restConfig = normalizeRestConfig(value.restConfig);
     }
     return {
       id: "",
       name,
       description: value.description?.trim() ?? "",
+      guidance: normalizeGuidance(value.guidance),
       kind: value.kind,
       baseUrl,
       executionPath,
-      httpMethod: value.httpMethod ?? "POST",
+      httpMethod,
+      restConfig,
       inputSchema: value.inputSchema ?? {},
       outputSchema: value.outputSchema ?? {},
       mapping: (value.mapping ?? []).filter((item) =>
@@ -1181,15 +1147,22 @@ export class PortalService {
             if (commonGuidance) {
               stepInput.commonGuidance = commonGuidance;
             }
+            const agentGuidance = agent!.guidance?.trim() ?? "";
+            if (agentGuidance) {
+              stepInput.agentGuidance = agentGuidance;
+            }
             const customGuidance =
               node.kind === "agent" ? node.customGuidance?.trim() ?? "" : "";
             if (customGuidance) {
               stepInput.customGuidance = customGuidance;
             }
-            if (commonGuidance || customGuidance) {
+            if (commonGuidance || agentGuidance || customGuidance) {
               stepInput.instructionContext = [
                 ...(commonGuidance
                   ? [{ type: "common", source: "Agent 공통 지침", guidance: commonGuidance }]
+                  : []),
+                ...(agentGuidance
+                  ? [{ type: "agent", source: `${agent!.name} Agent 지침`, guidance: agentGuidance }]
                   : []),
                 ...(customGuidance
                   ? [{ type: "custom", source: `${stageLabel} · ${agent!.name}`, guidance: customGuidance }]
@@ -1217,6 +1190,9 @@ export class PortalService {
               appliedInstructions: [
                 ...(commonGuidance
                   ? [{ source: "공통 지침", guidance: commonGuidance }]
+                  : []),
+                ...(agentGuidance
+                  ? [{ source: `${agent!.name} Agent 지침`, guidance: agentGuidance }]
                   : []),
                 ...(node.customGuidance?.trim()
                   ? [{ source: "단계 커스텀 지침", guidance: node.customGuidance.trim() }]

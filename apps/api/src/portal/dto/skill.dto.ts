@@ -1,4 +1,5 @@
 import { Transform, Type } from "class-transformer";
+import { EXECUTION_PATH_PATTERN, SKILL_HTTP_METHODS } from "../skill-rest-config.js";
 import {
   IsArray,
   IsIn,
@@ -45,12 +46,21 @@ export class CreateSkillDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^\/(?:[A-Za-z0-9._~-]+\/?)*$/)
+  @Matches(EXECUTION_PATH_PATTERN)
   executionPath?: string;
 
   @IsOptional()
-  @IsIn(["GET", "POST", "PUT", "PATCH"])
+  @IsIn(SKILL_HTTP_METHODS)
   httpMethod?: "GET" | "POST" | "PUT" | "PATCH";
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  guidance?: string;
+
+  @IsOptional()
+  @IsObject()
+  restConfig?: Record<string, unknown>;
 
   @IsOptional()
   @IsObject()
@@ -91,12 +101,21 @@ export class UpdateSkillDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^\/(?:[A-Za-z0-9._~-]+\/?)*$/)
+  @Matches(EXECUTION_PATH_PATTERN)
   executionPath?: string;
 
   @IsOptional()
-  @IsIn(["GET", "POST", "PUT", "PATCH"])
+  @IsIn(SKILL_HTTP_METHODS)
   httpMethod?: "GET" | "POST" | "PUT" | "PATCH";
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  guidance?: string;
+
+  @IsOptional()
+  @IsObject()
+  restConfig?: Record<string, unknown>;
 
   @IsOptional()
   @IsObject()

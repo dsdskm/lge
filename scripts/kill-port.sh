@@ -17,7 +17,7 @@ if [[ "$#" -eq 0 ]]; then
   if [[ -f "$repo_root/.env" ]]; then
     node_args+=("--env-file=$repo_root/.env")
   fi
-  configured_ports="$(node "${node_args[@]}" -e '
+  configured_ports="$(node ${node_args[@]+"${node_args[@]}"} -e '
     const defaults = [
       ["API_PORT", "4310"],
       ["PLANNING_AGENT_PORT", "4324"],

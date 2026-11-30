@@ -157,6 +157,7 @@ export interface AgentAvailability {
   stageId: WorkflowStageId;
   name: string;
   description: string;
+  guidance: string;
   baseUrl: string;
   executionPath: string;
   inputSchema?: Record<string, unknown>;
@@ -170,6 +171,7 @@ export interface AgentInput {
   stageId: WorkflowStageId;
   name: string;
   description: string;
+  guidance?: string;
   baseUrl: string;
   executionPath: string;
   inputSchema?: Record<string, unknown>;
@@ -178,14 +180,29 @@ export interface AgentInput {
 
 export type SkillKind = "mapping" | "rest";
 
+export type SkillHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type SkillBodyType = "none" | "json" | "form" | "text";
+
+export interface SkillRestConfig {
+  headers: Record<string, string>;
+  queryParams: Record<string, string>;
+  bodyType: SkillBodyType;
+  bodyTemplate: string;
+  timeoutMs: number;
+}
+
 export interface Skill {
   id: string;
   name: string;
   description: string;
+  guidance: string;
   kind: SkillKind;
   baseUrl: string | null;
+  /** 경로 파라미터는 {name} 형식으로 쓴다. 예: /items/{itemId} */
   executionPath: string | null;
-  httpMethod: "GET" | "POST" | "PUT" | "PATCH";
+  httpMethod: SkillHttpMethod;
+  restConfig: SkillRestConfig;
+  /** 본문(body) 입력의 JSON Schema. bodyType 이 none 이면 쓰지 않는다. */
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
   mapping: WorkMapping[];
@@ -195,10 +212,12 @@ export interface Skill {
 export interface SkillInput {
   name: string;
   description: string;
+  guidance?: string;
   kind: SkillKind;
   baseUrl?: string;
   executionPath?: string;
-  httpMethod?: "GET" | "POST" | "PUT" | "PATCH";
+  httpMethod?: SkillHttpMethod;
+  restConfig?: Partial<SkillRestConfig>;
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   mapping?: WorkMapping[];

@@ -8,39 +8,9 @@ if ! command -v brew >/dev/null 2>&1; then
   exit 1
 fi
 
-formula="${POSTGRES_FORMULA:-}"
-if [[ -z "$formula" ]]; then
-  formula="$(
-    brew list --formula |
-      awk '/^postgresql@[0-9]+$/ { print }' |
-      sort -t@ -k2,2n |
-      tail -n 1
-  )"
-  if [[ -z "$formula" ]] && brew list --formula | grep -qx 'postgresql'; then
-    formula="postgresql"
-  fi
-fi
-
-if [[ -z "$formula" ]] || ! brew list --formula "$formula" >/dev/null 2>&1; then
-  echo "No installed PostgreSQL formula found. Set POSTGRES_FORMULA to an installed formula." >&2
+if ! command -v pg_isready >/dev/null 2>&1 || ! command -v createdb >/dev/null 2>&1 || ! command -v psql >/dev/null 2>&1; then
+  echo "PostgreSQL client tools (pg_isready, createdb and psql) are required." >&2
   exit 1
-fi
-
-if ! brew services start "$formula"; then
-  formula_prefix="$(brew --prefix "$formula")"
-  pg_ctl="$formula_prefix/bin/pg_ctl"
-  data_dir="$(brew --prefix)/var/$formula"
-
-  if [[ ! -x "$pg_ctl" || ! -f "$data_dir/PG_VERSION" ]]; then
-    echo "Could not locate PostgreSQL server tools or data directory for '$formula'." >&2
-    exit 1
-  fi
-
-  if ! "$pg_ctl" -D "$data_dir" status >/dev/null 2>&1; then
-    "$pg_ctl" -D "$data_dir" -l "$data_dir/server.log" start
-  fi
-
-  export PATH="$formula_prefix/bin:$PATH"
 fi
 
 read_config() {
@@ -52,11 +22,6 @@ read_config() {
   fi
   printf '%s' "${value:-$fallback}"
 }
-
-if ! command -v pg_isready >/dev/null 2>&1 || ! command -v createdb >/dev/null 2>&1 || ! command -v psql >/dev/null 2>&1; then
-  echo "PostgreSQL client tools (pg_isready, createdb and psql) are required." >&2
-  exit 1
-fi
 
 db_host="$(read_config POSTGRES_HOST 127.0.0.1)"
 db_port="$(read_config POSTGRES_PORT 5432)"
@@ -72,6 +37,42 @@ fi
 export PGHOST="$db_host" PGPORT="$db_port" PGUSER="$db_user"
 if [[ -n "$db_password" ]]; then
   export PGPASSWORD="$db_password"
+fi
+
+# 이미 실행 중이면 brew services start를 건너뛴다 (이미 등록된 서비스에 대해 launchctl 오류가 나는 것을 방지)
+if ! pg_isready -q -h "$db_host" -p "$db_port"; then
+  formula="${POSTGRES_FORMULA:-}"
+  if [[ -z "$formula" ]]; then
+    formula="$(
+      brew list --formula |
+        awk '/^postgresql@[0-9]+$/ { print }' |
+        sort -t@ -k2,2n |
+        tail -n 1
+    )"
+    if [[ -z "$formula" ]] && brew list --formula | grep -qx 'postgresql'; then
+      formula="postgresql"
+    fi
+  fi
+
+  if [[ -z "$formula" ]] || ! brew list --formula "$formula" >/dev/null 2>&1; then
+    echo "No installed PostgreSQL formula found. Set POSTGRES_FORMULA to an installed formula." >&2
+    exit 1
+  fi
+
+  formula_prefix="$(brew --prefix "$formula")"
+  pg_ctl="$formula_prefix/bin/pg_ctl"
+  data_dir="$(brew --prefix)/var/$formula"
+
+  if [[ ! -x "$pg_ctl" || ! -f "$data_dir/PG_VERSION" ]]; then
+    echo "Could not locate PostgreSQL server tools or data directory for '$formula'." >&2
+    exit 1
+  fi
+
+  if ! "$pg_ctl" -D "$data_dir" status >/dev/null 2>&1; then
+    "$pg_ctl" -D "$data_dir" -l "$data_dir/server.log" -w start
+  fi
+
+  export PATH="$formula_prefix/bin:$PATH"
 fi
 
 for _ in {1..30}; do

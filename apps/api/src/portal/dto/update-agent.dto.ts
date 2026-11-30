@@ -39,6 +39,12 @@ export class UpdateAgentDto {
   baseUrl?: string;
 
   @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
+  @IsString()
+  @MaxLength(4000)
+  guidance?: string;
+
+  @IsOptional()
   @IsString()
   @Matches(/^\/(?:[A-Za-z0-9._~-]+\/?)*$/)
   @MaxLength(120)

@@ -41,6 +41,12 @@ export class CreateAgentDto {
   executionPath!: string;
 
   @IsOptional()
+  @Transform(({ value }) => (typeof value === "string" ? value.trim() : value))
+  @IsString()
+  @MaxLength(4000)
+  guidance?: string;
+
+  @IsOptional()
   @IsObject()
   inputSchema?: Record<string, unknown>;
 

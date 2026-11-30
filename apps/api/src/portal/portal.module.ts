@@ -23,5 +23,6 @@ import { WorkflowsController } from "./workflows.controller.js";
     WorkflowsController,
   ],
   providers: [PortalService],
+  exports: [PortalService],
 })
 export class PortalModule {}

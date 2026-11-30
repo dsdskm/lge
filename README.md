@@ -54,7 +54,10 @@ cp .env.example .env
 데이터베이스 스키마가 초기화된 뒤 기본 Agent, Skill 및 예제 Workflow를 삽입할 때 다음 스크립트를 사용합니다.
 
 ```sh
-./scripts/db-generate.sh
+./scripts/db-generate-all.sh      # DB 초기화 + 스키마 + 전체 데이터
+./scripts/db-generate-agent.sh    # Agent 데이터만 (여러 번 실행 가능)
+./scripts/db-generate-skill.sh    # Skill 데이터만 (여러 번 실행 가능)
+./scripts/db-generate-workflow.sh # 기본 Workflow 데이터만 (여러 번 실행 가능)
 ```
 
 이 스크립트는 고정 코드 상수가 아니라 PostgreSQL 삽입 SQL을 실행하여 테스트 데이터를 생성합니다.
