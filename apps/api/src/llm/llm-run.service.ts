@@ -97,9 +97,9 @@ export async function runWithSkills(request: LlmRunRequest, deps: LlmRunDeps): P
       const parsed = parseArguments(call.function.arguments);
       let invocation: SkillInvocation;
       if (!skill) {
-        invocation = { ok: false, status: null, body: "요청하지 않은 Skill 입니다." };
+        invocation = { ok: false, status: null, body: "요청하지 않은 Skill 입니다.", request: null };
       } else if (!parsed.ok) {
-        invocation = { ok: false, status: null, body: "도구 인자가 올바른 JSON 객체가 아닙니다." };
+        invocation = { ok: false, status: null, body: "도구 인자가 올바른 JSON 객체가 아닙니다.", request: null };
       } else {
         invocation = await invokeRestSkill(skill, parsed.value, deps.fetchImpl);
       }
