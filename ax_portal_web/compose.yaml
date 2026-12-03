@@ -1,0 +1,147 @@
+services:
+  ax-portal-postgres:
+    image: postgres:17-alpine
+    container_name: ax-portal-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ax_portal}
+      POSTGRES_USER: ${POSTGRES_USER:-ax_portal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./scripts/db-setup.sh to generate POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ax-portal-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        API_INTERNAL_URL: http://api:4310
+    ports:
+      - "45100:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      target: api
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      API_PORT: "4310"
+      CLAUDE_CONFIG_DIR: /root/.claude
+      POSTGRES_HOST: ${CONTAINER_POSTGRES_HOST:-ax-portal-postgres}
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-ax_portal}
+      POSTGRES_USER: ${POSTGRES_USER:-ax_portal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./scripts/db-setup.sh to generate POSTGRES_PASSWORD}
+      CONTAINER_DESIGN_AGENT_ENGINE: ${CONTAINER_DESIGN_AGENT_ENGINE:-template}
+      PLANNING_AGENT_URL: http://planning-agent:4324
+      DESIGN_AGENT_URL: http://design-agent:4321
+      SIMULATION_AGENT_URL: http://simulation-agent:4323
+      IMPLEMENTATION_AGENT_URL: http://implementation-agent:4325
+      VALIDATION_AGENT_URL: http://validation-agent:4322
+      TOOLS_STORAGE_DIR: /app/data/tools
+    volumes:
+      - ./files:/app/data/tools
+      - claude-config:/root/.claude
+    ports:
+      - "45101:4310"
+    depends_on:
+      ax-portal-postgres:
+        condition: service_healthy
+      planning-agent:
+        condition: service_started
+      design-agent:
+        condition: service_started
+      simulation-agent:
+        condition: service_started
+      implementation-agent:
+        condition: service_started
+      validation-agent:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4310/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  planning-agent:
+    build:
+      context: .
+      target: planning-agent
+    environment:
+      HOST: 0.0.0.0
+      PLANNING_AGENT_PORT: "4324"
+    ports:
+      - "45110:4324"
+    restart: unless-stopped
+
+  design-agent:
+    build:
+      context: .
+      target: design-agent
+    environment:
+      HOST: 0.0.0.0
+      DESIGN_AGENT_PORT: "4321"
+      DESIGN_AGENT_ENGINE: ${CONTAINER_DESIGN_AGENT_ENGINE:-template}
+    ports:
+      - "45111:4321"
+    restart: unless-stopped
+
+  simulation-agent:
+    build:
+      context: .
+      target: simulation-agent
+    environment:
+      HOST: 0.0.0.0
+      SIMULATION_AGENT_PORT: "4323"
+    ports:
+      - "45112:4323"
+    restart: unless-stopped
+
+  implementation-agent:
+    build:
+      context: .
+      target: implementation-agent
+    environment:
+      HOST: 0.0.0.0
+      IMPLEMENTATION_AGENT_PORT: "4325"
+    ports:
+      - "45113:4325"
+    restart: unless-stopped
+
+  validation-agent:
+    build:
+      context: .
+      target: validation-agent
+    environment:
+      HOST: 0.0.0.0
+      VALIDATION_AGENT_PORT: "4322"
+    ports:
+      - "45114:4322"
+    restart: unless-stopped
+
+volumes:
+  ax-portal-postgres-data:
+    name: ax-portal-postgres-data
+  claude-config:

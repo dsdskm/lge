@@ -1,0 +1,13 @@
+packages:
+  - apps/*
+  - packages/*
+
+publicHoistPattern:
+  - rxjs
+
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+allowBuilds:
+  esbuild: true
+  sharp: true
