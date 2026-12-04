@@ -8,6 +8,7 @@ import type { Request } from "express";
 import type { AuthUser } from "@workflow/shared";
 import { IS_PUBLIC_KEY } from "./public.decorator.js";
 import { SessionService } from "./session.service.js";
+import { AccountService } from "./account.service.js";
 
 export type AuthenticatedRequest = Request & { authUser: AuthUser };
 
@@ -16,18 +17,20 @@ export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly sessions: SessionService,
+    private readonly accounts: AccountService,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
     ]);
     if (isPublic) return true;
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    request.authUser = this.sessions.verify(
+    const session = this.sessions.verify(
       this.readCookie(request.headers.cookie, this.sessions.cookieName()),
     );
+    request.authUser = await this.accounts.getSessionUser(session);
     return true;
   }
 

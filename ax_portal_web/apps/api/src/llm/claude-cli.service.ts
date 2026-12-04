@@ -1,4 +1,4 @@
-import { BadGatewayException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { BadGatewayException, Injectable, Logger, ServiceUnavailableException } from "@nestjs/common";
 import {
   createSdkMcpServer,
   query,
@@ -6,9 +6,12 @@ import {
   type SDKResultMessage,
   type SDKResultSuccess,
 } from "@anthropic-ai/claude-agent-sdk";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { mkdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { Skill } from "@workflow/shared";
 import { z } from "zod";
 import {
@@ -34,6 +37,7 @@ import {
 const CLAUDE_AUTH_TIMEOUT_MS = 10_000;
 const CLAUDE_STATUS_CACHE_MS = 15_000;
 const CLAUDE_MCP_SERVER = "portal_skills";
+const CLAUDE_AUTH_URL_TIMEOUT_MS = 15_000;
 
 export interface ClaudeCliStatus {
   available: boolean;
@@ -43,20 +47,114 @@ export interface ClaudeCliStatus {
 
 @Injectable()
 export class ClaudeCliService {
-  private statusCache: { value: ClaudeCliStatus; expiresAt: number } | null = null;
+  private readonly logger = new Logger(ClaudeCliService.name);
+  private statusCache = new Map<string, { value: ClaudeCliStatus; expiresAt: number }>();
+  private authenticationProcesses = new Map<string, ReturnType<typeof spawn>>();
 
-  async status(): Promise<ClaudeCliStatus> {
-    if (this.statusCache && this.statusCache.expiresAt > Date.now()) {
-      return this.statusCache.value;
+  async status(userId: string): Promise<ClaudeCliStatus> {
+    const cached = this.statusCache.get(userId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
     }
 
-    const value = await this.checkAuthentication();
-    this.statusCache = { value, expiresAt: Date.now() + CLAUDE_STATUS_CACHE_MS };
+    const value = await this.checkAuthentication(userId);
+    this.statusCache.set(userId, { value, expiresAt: Date.now() + CLAUDE_STATUS_CACHE_MS });
     return value;
   }
 
-  async run(request: LlmRunRequest, allSkills: Skill[]): Promise<LlmRunResult> {
-    const status = await this.status();
+  async startAuthentication(userId: string): Promise<{ url: string | null; message: string }> {
+    this.logger.log(`Claude 인증 시작: user=${hashUserId(userId)}, command=${claudeCommand()}`);
+    const existing = this.authenticationProcesses.get(userId);
+    if (existing) {
+      this.logger.warn(`Claude 인증 중복 요청: user=${hashUserId(userId)}`);
+      return { url: null, message: "Claude 인증이 진행 중입니다. 열린 인증 페이지를 완료해 주세요." };
+    }
+    const currentStatus = await this.checkAuthentication(userId);
+    if (currentStatus.authenticated) {
+      this.logger.log(`Claude 인증 건너뜀(연결됨): user=${hashUserId(userId)}`);
+      this.statusCache.delete(userId);
+      return { url: null, message: "이미 Claude 계정이 연결되어 있습니다." };
+    }
+    this.logger.log(`Claude 인증 상태: user=${hashUserId(userId)}, message=${currentStatus.message}`);
+
+    const child = spawn(
+      claudeCommand(),
+      ["auth", "login", "--sso"],
+      {
+        env: await claudeEnvironment(userId),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    this.authenticationProcesses.set(userId, child);
+    this.logger.log(`Claude 인증 프로세스 시작: user=${hashUserId(userId)}, pid=${child.pid ?? "unknown"}`);
+
+    return new Promise((resolve) => {
+      let output = "";
+      let settled = false;
+      const finish = (url: string | null, message: string) => {
+        if (settled) return;
+        settled = true;
+        resolve({ url, message });
+      };
+      const capture = (chunk: string) => {
+        output += chunk;
+        const url = output.match(/https:\/\/[^\s"'<>]+/)?.[0] ?? null;
+        this.logger.debug(
+          `Claude 인증 출력: user=${hashUserId(userId)}, text=${redactClaudeOutput(chunk)}`,
+        );
+        if (url) {
+          this.logger.log(`Claude 인증 URL 수신: user=${hashUserId(userId)}`);
+          finish(url, "브라우저에서 Claude 계정 인증을 완료해 주세요.");
+        }
+      };
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", capture);
+      child.stderr?.on("data", capture);
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        this.authenticationProcesses.delete(userId);
+        this.logger.error(
+          `Claude 인증 프로세스 오류: user=${hashUserId(userId)}, code=${error.code ?? "unknown"}`,
+          error.stack,
+        );
+        finish(null, error.code === "ENOENT"
+          ? "API 컨테이너에 Claude Code CLI 가 설치되어 있지 않습니다."
+          : "Claude 인증을 시작하지 못했습니다.");
+      });
+      child.on("close", (code) => {
+        this.authenticationProcesses.delete(userId);
+        this.statusCache.delete(userId);
+        this.logger.log(`Claude 인증 프로세스 종료: user=${hashUserId(userId)}, code=${code}`);
+        if (!settled) {
+          finish(null, code === 0
+            ? "Claude 인증이 완료되었습니다."
+            : "Claude 인증이 완료되지 않았습니다. 다시 시도해 주세요.");
+        }
+      });
+      setTimeout(() => {
+        if (!settled) {
+          this.logger.warn(
+            `Claude 인증 URL 대기 시간 초과: user=${hashUserId(userId)}, output=${redactClaudeOutput(output)}`,
+          );
+        }
+        finish(null, "Claude 인증 URL을 받지 못했습니다. 잠시 후 연결 상태를 확인해 주세요.");
+      }, CLAUDE_AUTH_URL_TIMEOUT_MS).unref();
+    });
+  }
+
+  async disconnect(userId: string): Promise<void> {
+    this.authenticationProcesses.get(userId)?.kill("SIGTERM");
+    this.authenticationProcesses.delete(userId);
+    await rm(claudeConfigDirectory(userId), { recursive: true, force: true });
+    this.statusCache.delete(userId);
+  }
+
+  async run(
+    request: LlmRunRequest,
+    allSkills: Skill[],
+    userId: string,
+  ): Promise<LlmRunResult> {
+    const status = await this.status(userId);
     if (!status.available) {
       throw new ServiceUnavailableException(status.message);
     }
@@ -77,7 +175,7 @@ export class ClaudeCliService {
     const allowedTools = tools.map(
       (item) => `mcp__${CLAUDE_MCP_SERVER}__${item.name}`,
     );
-    const env = claudeEnvironment();
+    const env = await claudeEnvironment(userId);
     const prompt = formatClaudeConversation(request.messages ?? [
       { role: "user", content: request.user ?? "" },
     ]);
@@ -133,9 +231,9 @@ export class ClaudeCliService {
     };
   }
 
-  private checkAuthentication(): Promise<ClaudeCliStatus> {
-    const command = process.env.CLAUDE_CLI_PATH || "claude";
-    const env = claudeEnvironment();
+  private async checkAuthentication(userId: string): Promise<ClaudeCliStatus> {
+    const command = claudeCommand();
+    const env = await claudeEnvironment(userId);
 
     return new Promise((resolve) => {
       let settled = false;
@@ -355,11 +453,43 @@ function toUsage(result: SDKResultSuccess): LlmRunResult["usage"] {
   };
 }
 
-function claudeEnvironment(): NodeJS.ProcessEnv {
+async function claudeEnvironment(userId: string): Promise<NodeJS.ProcessEnv> {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
+  const configDirectory = claudeConfigDirectory(userId);
+  await mkdir(configDirectory, { recursive: true, mode: 0o700 });
+  env.CLAUDE_CONFIG_DIR = configDirectory;
   return env;
+}
+
+export function claudeConfigDirectory(userId: string): string {
+  const root = process.env.CLAUDE_USERS_CONFIG_ROOT
+    ? resolve(process.env.CLAUDE_USERS_CONFIG_ROOT)
+    : resolve(process.cwd(), ".data", "claude-users");
+  const key = createHash("sha256").update(userId).digest("hex");
+  return join(root, key);
+}
+
+function hashUserId(userId: string): string {
+  return createHash("sha256").update(userId).digest("hex").slice(0, 12);
+}
+
+function redactClaudeOutput(value: string): string {
+  return value
+    .replace(/https:\/\/[^\s"'<>]+/g, "https://[redacted-auth-url]")
+    .replace(/\b(?:code|token|secret)=?[^\s"']+/gi, "[redacted-credential]")
+    .trim()
+    .slice(0, 500);
+}
+
+export function claudeCommand(): string {
+  if (process.env.CLAUDE_CLI_PATH) return process.env.CLAUDE_CLI_PATH;
+  const localBin = resolve(process.cwd(), "apps", "api", "node_modules", ".bin", "claude");
+  const directBin = resolve(process.cwd(), "node_modules", ".bin", "claude");
+  if (existsSync(localBin)) return localBin;
+  if (existsSync(directBin)) return directBin;
+  return "claude";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

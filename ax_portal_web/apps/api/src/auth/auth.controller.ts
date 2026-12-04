@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Post,
   Req,
   Res,
@@ -14,6 +15,8 @@ import { Public } from "./public.decorator.js";
 import { LoginDto } from "./login.dto.js";
 import type { AuthenticatedRequest } from "./auth.guard.js";
 import { AccountService } from "./account.service.js";
+import { ClawService } from "./claw.service.js";
+import { IdempotencyKey } from "./idempotency-key.decorator.js";
 
 @Controller("auth")
 export class AuthController {
@@ -21,6 +24,7 @@ export class AuthController {
     private readonly ldap: LdapAuthService,
     private readonly sessions: SessionService,
     private readonly accounts: AccountService,
+    private readonly claw: ClawService,
   ) {}
 
   @Public()
@@ -28,16 +32,17 @@ export class AuthController {
   async login(
     @Body() body: LoginDto,
     @Res({ passthrough: true }) response: Response,
+    @IdempotencyKey() requestId?: string,
   ): Promise<{ user: AuthUser }> {
     const { user } = await this.ldap.authenticate(body.username, body.password);
-    await this.accounts.saveLogin(user);
-    const session = this.sessions.create(user);
+    const account = await this.accounts.saveLogin(user, requestId);
+    const session = this.sessions.create(account);
     response.cookie(
       this.sessions.cookieName(),
       session.value,
       this.sessions.cookieOptions(session.maxAgeSeconds),
     );
-    return { user };
+    return { user: account.user };
   }
 
   @Post("logout")
@@ -52,7 +57,8 @@ export class AuthController {
   }
 
   @Get("me")
-  me(@Req() request: AuthenticatedRequest): { user: AuthUser } {
-    return { user: request.authUser };
+  @Header("Cache-Control", "no-store")
+  async me(@Req() request: AuthenticatedRequest): Promise<{ user: AuthUser; clawBalance: number }> {
+    return { user: request.authUser, clawBalance: await this.claw.balance(request.authUser.id) };
   }
 }

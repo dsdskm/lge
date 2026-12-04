@@ -9,5 +9,6 @@ onlyBuiltDependencies:
   - esbuild
   - sharp
 allowBuilds:
+  '@anthropic-ai/claude-code': true
   esbuild: true
   sharp: true

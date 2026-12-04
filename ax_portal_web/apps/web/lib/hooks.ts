@@ -1,16 +1,52 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentAvailability,
   DashboardData,
-  LabTool,
+  DataResource,
+  FileLibraryKind,
   PortalContent,
   Skill,
   Workflow,
   WorkflowRun,
+  WorkspaceData,
 } from "@workflow/shared";
 import { apiRequest } from "./api";
+
+export function useCreationHeaders() {
+  const request = useRef<{ body: string; file?: File | null; id: string } | null>(null);
+  return (body: string, file?: File | null) => {
+    if (request.current?.body !== body || request.current?.file !== file) {
+      request.current = { body, file, id: crypto.randomUUID() };
+    }
+    return { "Idempotency-Key": request.current.id };
+  };
+}
+
+export function useWorkspace() {
+  const [workspace, setWorkspace] = useState<WorkspaceData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setWorkspace(await apiRequest<WorkspaceData>("/api/workspace"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Workspace를 불러오지 못했습니다.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { workspace, loading, error, refresh };
+}
 
 export function useDashboard() {
   const [dashboard, setDashboard] = useState<DashboardData>({
@@ -89,7 +125,11 @@ export function useSkills() {
 }
 
 export function useTools() {
-  const [tools, setTools] = useState<LabTool[]>([]);
+  return useFileLibrary("tool");
+}
+
+export function useFileLibrary(kind: FileLibraryKind, search = "", tag = "") {
+  const [tools, setTools] = useState<DataResource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -97,13 +137,13 @@ export function useTools() {
     setLoading(true);
     setError("");
     try {
-      setTools(await apiRequest<LabTool[]>("/api/tools"));
+      setTools(await apiRequest<DataResource[]>(`/api/${kind === "data" ? "data" : "tools"}?search=${encodeURIComponent(search)}&tag=${encodeURIComponent(tag)}`));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Tool을 불러오지 못했습니다.");
+      setError(reason instanceof Error ? reason.message : `${kind === "data" ? "데이터" : "Tool"}를 불러오지 못했습니다.`);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [kind, search, tag]);
 
   useEffect(() => {
     void refresh();

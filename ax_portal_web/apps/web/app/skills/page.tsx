@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import type { AgentAttachment, Skill } from "@workflow/shared";
 import { Button, Card, Field } from "../../components/ui";
 import { PageHeading } from "../../components/page-heading";
 import { apiRequest } from "../../lib/api";
-import { useSkills } from "../../lib/hooks";
+import { useCreationHeaders, useSkills } from "../../lib/hooks";
+import { ResourceComments } from "../../components/resource-comments";
 
 const inputClass =
   "h-9 w-full rounded-lg border border-line bg-white px-3 text-sm outline-none focus:border-primary";
@@ -13,9 +15,12 @@ const textareaClass =
   "min-h-24 w-full resize-y rounded-lg border border-line bg-white px-3 py-2 text-sm leading-6 outline-none focus:border-primary";
 
 export default function SkillsPage() {
+  const router = useRouter();
+  const creationHeaders = useCreationHeaders();
+  const creating = usePathname() === "/skills/new";
   const { skills, loading, error, refresh } = useSkills();
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<"mapping" | "rest" | "document">("document");
+  const [apiLinked, setApiLinked] = useState(false);
   const [description, setDescription] = useState("");
   const [baseUrl, setBaseUrl] = useState("http://127.0.0.1:4310");
   const [executionPath, setExecutionPath] = useState("/health");
@@ -25,24 +30,37 @@ export default function SkillsPage() {
     "---\nname: my-skill\ndescription: 이 Skill이 수행하는 작업을 설명합니다.\n---\n\n# Instructions\n\n",
   );
   const [attachments, setAttachments] = useState<AgentAttachment[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const createSkill = async () => {
-    const isRest = kind === "rest";
-    await apiRequest("/api/skills", {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        description,
-        kind,
-        mapping: [],
-        visibility,
-        ...(kind === "document" ? { markdown, attachments } : {}),
-        ...(isRest ? { baseUrl, executionPath, httpMethod } : {}),
-      }),
-    });
-    setName("");
-    setDescription("");
-    await refresh();
+    setSaveError("");
+    setSaving(true);
+    try {
+      const body = JSON.stringify({
+          name,
+          description,
+          kind: apiLinked ? "rest" : "document",
+          mapping: [],
+          visibility,
+          ...(apiLinked
+            ? { baseUrl, executionPath, httpMethod, restConfig: { bodyType: httpMethod === "GET" ? "none" : "json" } }
+            : { markdown, attachments }),
+        });
+      await apiRequest("/api/skills", {
+        method: "POST",
+        headers: creationHeaders(body),
+        body,
+      });
+      setName("");
+      setDescription("");
+      await refresh();
+      router.push("/skills");
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : "Skill을 등록하지 못했습니다.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const deleteSkill = async (skill: Skill) => {
@@ -64,24 +82,19 @@ export default function SkillsPage() {
 
   return (
     <>
-      {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {(error || saveError) && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{saveError || error}</div>}
       <PageHeading
-        title="Skills"
-        description="Agent 입출력 변환과 REST 부가 동작을 관리합니다."
-        action={<Button onClick={() => void refresh()}>새로고침</Button>}
+        title={creating ? "Skill 만들기" : "Skills"}
+        description="Agent가 사용할 지침과 파일을 등록하고, 필요한 경우 API를 연동합니다."
+        action={creating
+          ? <Button disabled={saving} onClick={() => router.push("/skills")}>목록으로</Button>
+          : <Button tone="primary" onClick={() => router.push("/skills/new")}>+ Skill 만들기</Button>}
       />
-      <div className="grid gap-5">
+      {creating ? (
         <Card className="p-5">
           <h2 className="mb-4 font-bold">Skill 등록</h2>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3 md:grid-cols-2">
             <Field label="이름"><input className={inputClass} value={name} onChange={(event) => setName(event.target.value)} /></Field>
-            <Field label="종류">
-              <select className={inputClass} value={kind} onChange={(event) => setKind(event.target.value as "mapping" | "rest" | "document")}>
-                <option value="document">Claude 문서 Skill</option>
-                <option value="mapping">입출력 매핑</option>
-                <option value="rest">REST 실행</option>
-              </select>
-            </Field>
             <Field label="공개 범위">
               <select
                 className={inputClass}
@@ -94,21 +107,29 @@ export default function SkillsPage() {
                 <option value="public">공개 (모든 사용자)</option>
               </select>
             </Field>
-            {kind === "rest" && (
-              <>
-                <Field label="서비스 주소"><input className={inputClass} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} /></Field>
-                <Field label="실행 경로"><input className={inputClass} value={executionPath} onChange={(event) => setExecutionPath(event.target.value)} /></Field>
-                <Field label="HTTP 메서드">
-                  <select className={inputClass} value={httpMethod} onChange={(event) => setHttpMethod(event.target.value as typeof httpMethod)}>
-                    <option value="GET">GET</option>
-                    <option value="POST">POST</option>
-                    <option value="PUT">PUT</option>
-                    <option value="PATCH">PATCH</option>
-                  </select>
-                </Field>
-              </>
-            )}
           </div>
+          <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={apiLinked}
+              onChange={(event) => setApiLinked(event.target.checked)}
+            />
+            <span>API 연동 (선택)</span>
+          </label>
+          {apiLinked && (
+            <div className="mt-3 grid gap-3 md:grid-cols-3">
+              <Field label="서비스 주소"><input className={inputClass} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} /></Field>
+              <Field label="실행 경로"><input className={inputClass} value={executionPath} onChange={(event) => setExecutionPath(event.target.value)} /></Field>
+              <Field label="HTTP 메서드">
+                <select className={inputClass} value={httpMethod} onChange={(event) => setHttpMethod(event.target.value as typeof httpMethod)}>
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                </select>
+              </Field>
+            </div>
+          )}
           <label className="mt-3 grid gap-1 text-sm">
             <span className="font-semibold">설명 (선택)</span>
             <textarea
@@ -119,7 +140,7 @@ export default function SkillsPage() {
               onChange={(event) => setDescription(event.target.value)}
             />
           </label>
-          {kind === "document" && (
+          {!apiLinked && (
             <div className="mt-3 grid gap-3">
               <label className="grid gap-1 text-sm">
                 <span className="font-semibold">SKILL.md</span>
@@ -162,21 +183,22 @@ export default function SkillsPage() {
               </Field>
             </div>
           )}
-          <Button tone="primary" className="mt-3" disabled={!name.trim()} onClick={() => void createSkill()}>Skill 등록</Button>
+          <div className="mt-3 flex gap-2">
+            <Button tone="primary" disabled={saving || !name.trim()} onClick={() => void createSkill()}>{saving ? "등록 중..." : "Skill 등록"}</Button>
+            <Button disabled={saving} onClick={() => router.push("/skills")}>취소</Button>
+          </div>
         </Card>
-
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      ) : (
+        <Card>
           {loading ? (
-            <Card className="col-span-full py-12 text-center text-sm text-muted">불러오는 중...</Card>
+            <div className="py-16 text-center text-sm text-muted">불러오는 중...</div>
+          ) : skills.length === 0 ? (
+            <div className="py-16 text-center text-sm text-muted">첫 Skill을 만들어보세요.</div>
           ) : skills.map((skill) => (
-            <Card key={skill.id} className="p-5">
+            <div key={skill.id} id={skill.id} className="scroll-mt-6 border-b border-line p-5 last:border-0">
               <div className="flex items-start justify-between">
                 <span className="rounded-md bg-[#f0eefc] px-2 py-1 text-[10px] font-bold text-primary">
-                  {skill.kind === "document"
-                    ? "CLAUDE SKILL"
-                    : skill.kind === "mapping"
-                      ? "MAPPING"
-                      : "REST"}
+                  SKILL
                 </span>
                 <span className={`text-xs ${skill.isActive ? "text-emerald-600" : "text-slate-400"}`}>
                   {skill.isActive ? "사용 중" : "비활성"}
@@ -222,10 +244,11 @@ export default function SkillsPage() {
                 Skill ZIP 다운로드
               </a>
               <Button tone="danger" className="mt-4" onClick={() => void deleteSkill(skill)}>삭제</Button>
-            </Card>
+              <ResourceComments targetType="skill" targetId={skill.id} />
+            </div>
           ))}
-        </div>
-      </div>
+        </Card>
+      )}
     </>
   );
 }

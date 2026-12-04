@@ -79,6 +79,9 @@ export default function LlmPage() {
   const { skills, refresh: refreshSkills } = useSkills();
   const [status, setStatus] = useState<LlmStatus | null>(null);
   const [statusError, setStatusError] = useState("");
+  const [claudeAuthUrl, setClaudeAuthUrl] = useState("");
+  const [claudeAuthPending, setClaudeAuthPending] = useState(false);
+  const [claudeAuthMessage, setClaudeAuthMessage] = useState("");
   const [model, setModel] = useState("");
   const [system, setSystem] = useState("");
   const [input, setInput] = useState("");
@@ -110,6 +113,29 @@ export default function LlmPage() {
 
   const refreshAll = async () => {
     await Promise.all([loadStatus(), refreshSkills()]);
+  };
+
+  const connectClaude = async () => {
+    setClaudeAuthPending(true);
+    setStatusError("");
+    try {
+      const auth = await apiRequest<{ url: string | null; message: string }>("/api/llm/claude/auth", {
+        method: "POST",
+      });
+      setClaudeAuthMessage(auth.message);
+      setClaudeAuthUrl(auth.url ?? "");
+      await loadStatus();
+    } catch (reason) {
+      setStatusError(reason instanceof Error ? reason.message : "Claude 인증을 시작하지 못했습니다.");
+    } finally {
+      setClaudeAuthPending(false);
+    }
+  };
+
+  const disconnectClaude = async () => {
+    await apiRequest("/api/llm/claude/auth", { method: "DELETE" });
+    setClaudeAuthUrl("");
+    await loadStatus();
   };
 
   const updateOption = (key: OptionKey, patch: Partial<OptionState>) => {
@@ -203,14 +229,42 @@ export default function LlmPage() {
               status.providers.claudeCli.available && (
                 <button
                   className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                  onClick={() =>
-                    void navigator.clipboard.writeText("claude auth login")
-                  }
+                  disabled={claudeAuthPending}
+                  onClick={() => void connectClaude()}
                   type="button"
                 >
-                  서버 인증 명령 복사
+                  {claudeAuthPending ? "인증 준비 중..." : "내 Claude 계정 연결"}
                 </button>
               )}
+            {!status.providers.claudeCli.available && (
+              <span className="text-xs text-red-600">
+                Claude CLI가 준비되지 않았습니다. 포털 관리자에게 API 서비스 설치를 확인해 주세요.
+              </span>
+            )}
+            {claudeAuthUrl && !status.providers.claudeCli.authenticated && (
+              <a
+                className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white"
+                href={claudeAuthUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  window.setTimeout(() => void loadStatus(), 3000);
+                  window.setTimeout(() => void loadStatus(), 10000);
+                }}
+              >
+                Claude 인증 페이지 열기
+              </a>
+            )}
+            {claudeAuthMessage && <span className="text-xs text-slate-600">{claudeAuthMessage}</span>}
+            {status.providers.claudeCli.authenticated && (
+              <button
+                className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold hover:bg-slate-50"
+                onClick={() => void disconnectClaude()}
+                type="button"
+              >
+                Claude 연결 해제
+              </button>
+            )}
             <code className="text-xs text-slate-500">{status.endpoint}</code>
           </>
         )}

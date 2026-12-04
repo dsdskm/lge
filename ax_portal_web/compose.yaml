@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ax_portal}
       POSTGRES_USER: ${POSTGRES_USER:-ax_portal}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./scripts/db-setup.sh to generate POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -42,12 +42,12 @@ services:
     environment:
       HOST: 0.0.0.0
       API_PORT: "4310"
-      CLAUDE_CONFIG_DIR: /root/.claude
+      CLAUDE_USERS_CONFIG_ROOT: /root/.claude-users
       POSTGRES_HOST: ${CONTAINER_POSTGRES_HOST:-ax-portal-postgres}
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-ax_portal}
       POSTGRES_USER: ${POSTGRES_USER:-ax_portal}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./scripts/db-setup.sh to generate POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       CONTAINER_DESIGN_AGENT_ENGINE: ${CONTAINER_DESIGN_AGENT_ENGINE:-template}
       PLANNING_AGENT_URL: http://planning-agent:4324
       DESIGN_AGENT_URL: http://design-agent:4321
@@ -57,7 +57,7 @@ services:
       TOOLS_STORAGE_DIR: /app/data/tools
     volumes:
       - ./files:/app/data/tools
-      - claude-config:/root/.claude
+      - claude-config:/root/.claude-users
     ports:
       - "45101:4310"
     depends_on:

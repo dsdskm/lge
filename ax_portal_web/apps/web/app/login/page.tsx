@@ -2,29 +2,21 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import type { AuthUser } from "@workflow/shared";
-import { Button, Card } from "../../components/ui";
+import type { AuthUser, DailyVideoFeed, DailyVideoItem, DailyVideoTopic } from "@workflow/shared";
 import { apiRequest } from "../../lib/api";
+import { useCreationHeaders } from "../../lib/hooks";
+import { RobotLogin } from "./robot-login";
+import styles from "./login.module.css";
 
-type BackgroundContent = {
-  id: string;
-  type: "news" | "video";
-  title: string;
-  summary: string;
-  source: string;
-  publishedAt: string;
-  imageUrl: string;
-  imageAlt: string;
-  linkUrl: string;
-  label: string;
-  accent: string;
-  videoUrl?: string;
+const topicLabels: Record<DailyVideoTopic, string> = {
+  ai: "AI",
+  robotics: "로봇",
+  humanoid: "휴머노이드",
 };
-
-type BackgroundFeed = {
-  feed: string;
-  updatedAt: string;
-  items: BackgroundContent[];
+const topicStyles: Record<DailyVideoTopic, string> = {
+  ai: "border-sky-300/30 bg-sky-400/15 text-sky-100",
+  robotics: "border-emerald-300/30 bg-emerald-400/15 text-emerald-100",
+  humanoid: "border-violet-300/30 bg-violet-400/15 text-violet-100",
 };
 
 function formatPublishedAt(value: string): string {
@@ -34,37 +26,186 @@ function formatPublishedAt(value: string): string {
   }).format(new Date(value));
 }
 
+function formatDuration(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = String(seconds % 60).padStart(2, "0");
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${remainder}`
+    : `${minutes}:${remainder}`;
+}
+
+function VideoCard({ item }: { item: DailyVideoItem }) {
+  const [sharing, setSharing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [shareError, setShareError] = useState("");
+
+  const share = async () => {
+    setSharing(true);
+    setCopied(false);
+    setShareError("");
+    try {
+      if (typeof navigator.share === "function") {
+        await navigator.share({ title: item.title, url: item.linkUrl });
+      } else {
+        if (!navigator.clipboard) {
+          throw new Error("링크 복사를 지원하지 않는 환경입니다. 영상 제목을 눌러 YouTube에서 공유해 주세요.");
+        }
+        await navigator.clipboard.writeText(item.linkUrl);
+        setCopied(true);
+      }
+    } catch (reason: unknown) {
+      if (!(reason instanceof DOMException && reason.name === "AbortError")) {
+        setShareError(
+          `영상을 공유하지 못했습니다. ${reason instanceof Error ? reason.message : "잠시 후 다시 시도해 주세요."}`,
+        );
+      }
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  return (
+    <article className={styles.videoCard}>
+      <div className={styles.videoMedia}>
+        <iframe
+          allow="autoplay; encrypted-media; picture-in-picture"
+          allowFullScreen
+          loading="lazy"
+          src={`https://www.youtube-nocookie.com/embed/${item.videoId}?autoplay=1&mute=1&loop=1&playlist=${item.videoId}&controls=1&playsinline=1`}
+          title={item.title}
+        />
+      </div>
+      <div className={styles.videoDetails}>
+        <div className={styles.videoMeta}>
+          <span className={`${styles.topicBadge} ${topicStyles[item.topic]}`}>
+            {topicLabels[item.topic]}
+          </span>
+          <div className={styles.videoActions}>
+            <span className={styles.duration} aria-label={`재생 시간 ${formatDuration(item.durationSeconds)}`}>
+              {formatDuration(item.durationSeconds)}
+            </span>
+            <button
+              aria-label={`${item.title} 공유`}
+              className={styles.shareButton}
+              disabled={sharing}
+              onClick={share}
+              type="button"
+            >
+              <span aria-hidden="true">↗</span>
+              {copied ? "복사됨" : sharing ? "공유 중" : "공유"}
+            </button>
+          </div>
+        </div>
+        <span className="sr-only" role="status">{copied ? "영상 링크를 복사했습니다." : ""}</span>
+        {shareError && <p className={styles.shareError} role="alert">{shareError}</p>}
+        <h2 className={styles.videoTitle}>
+          <a href={item.linkUrl} rel="noopener noreferrer" target="_blank">
+            {item.title}
+          </a>
+        </h2>
+        <div className={styles.videoSource}>
+          <span title={item.source}>{item.source}</span>
+          <time dateTime={item.publishedAt}>{formatPublishedAt(item.publishedAt)}</time>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function VideoRail({
+  items,
+  side,
+  loading,
+  columnCount,
+}: {
+  items: DailyVideoItem[];
+  side: "left" | "right";
+  loading: boolean;
+  columnCount: 1 | 2;
+}) {
+  return (
+    <section
+      aria-label={`Daily Video · ${side === "left" ? "왼쪽" : "오른쪽"} 영상`}
+      className={`${styles.videoRail} ${side === "left" ? styles.leftRail : styles.rightRail}`}
+      style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))` }}
+    >
+      {Array.from({ length: columnCount }, (_, columnIndex) => (
+        <div
+          aria-label={`Daily Video · ${side === "left" ? "왼쪽" : "오른쪽"} 영상 ${columnIndex + 1}열`}
+          className={styles.videoColumn}
+          key={columnIndex}
+          role="region"
+          tabIndex={0}
+        >
+          {items.filter((_, index) => index % columnCount === columnIndex).map((item) => (
+            <VideoCard item={item} key={item.id} />
+          ))}
+          {loading && (
+            <div className={styles.videoLoading}>오늘의 영상을 불러오는 중입니다.</div>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [debug, setDebug] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [feed, setFeed] = useState<BackgroundFeed | null>(null);
+  const [feed, setFeed] = useState<DailyVideoFeed | null>(null);
+  const [feedError, setFeedError] = useState("");
+  const [columnsPerSide, setColumnsPerSide] = useState<1 | 2>(1);
   const displayItems = feed?.items ?? [];
 
   useEffect(() => {
-    const day = new Date().toISOString().slice(0, 10);
-    fetch(`/sample_background_contents.json?date=${day}`, { cache: "no-store" })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json() as Promise<BackgroundFeed>;
-      })
-      .then((value) => {
-        if (!Array.isArray(value.items) || value.items.length === 0) return;
-        setFeed(value);
-      })
-      .catch(() => undefined);
+    const query = window.matchMedia("(min-width: 1500px)");
+    const updateColumns = () => setColumnsPerSide(query.matches ? 2 : 1);
+    updateColumns();
+    query.addEventListener("change", updateColumns);
+    return () => query.removeEventListener("change", updateColumns);
   }, []);
 
+  useEffect(() => {
+    setDebug(new URLSearchParams(window.location.search).get("debug")?.toLowerCase() === "true");
+    fetch("/api/youtube/videos", { cache: "no-store" })
+      .then(async (response) => {
+        const value = (await response.json()) as DailyVideoFeed & { message?: string };
+        if (!response.ok) {
+          throw new Error(value.message ?? `HTTP ${response.status}`);
+        }
+        return value;
+      })
+      .then((value) => {
+        if (!Array.isArray(value.items)) {
+          throw new Error("YouTube 검색 결과 형식이 올바르지 않습니다.");
+        }
+        setFeed(value);
+      })
+      .catch((reason: unknown) => {
+        setFeedError(
+          reason instanceof Error ? reason.message : "YouTube 영상을 불러오지 못했습니다.",
+        );
+      });
+  }, []);
+
+  const creationHeaders = useCreationHeaders();
   const login = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError("");
     setSubmitting(true);
     try {
+      const body = JSON.stringify(
+          debug ? { username: "test", password: "test" } : { username, password },
+        );
       await apiRequest<{ user: AuthUser }>("/api/auth/login", {
         method: "POST",
-        body: JSON.stringify({ username, password }),
+        headers: creationHeaders(body),
+        body,
       });
       router.replace("/");
       router.refresh();
@@ -80,150 +221,52 @@ export default function LoginPage() {
   };
 
   return (
-    <main className="relative min-h-screen overflow-hidden bg-[#111522]">
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_15%,#2d3c65_0%,#161c2d_38%,#0d111c_100%)]" />
+    <main className={styles.page}>
+      <header className={styles.header}>
+        <strong className={styles.brand}>HS Robotics Labs</strong>
+        <p className={styles.updatedAt}>
+          <span aria-hidden="true">●</span>
+          마지막 업데이트: {feed
+            ? <time dateTime={feed.updatedAt}>{new Intl.DateTimeFormat("ko-KR", {
+                dateStyle: "medium",
+                timeStyle: "short",
+              }).format(new Date(feed.updatedAt))}</time>
+            : feedError ? "확인 불가" : "확인 중..."}
+        </p>
+      </header>
 
-      <div className="relative mx-auto grid min-h-screen max-w-[1700px] lg:grid-cols-[minmax(0,1fr)_400px]">
-        <section className="flex min-h-0 min-w-0 flex-col px-6 py-6 text-white sm:px-9 sm:py-8 lg:h-screen lg:px-8 lg:py-7">
-          <div className="mb-5 flex shrink-0 items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-white/15 text-sm font-bold ring-1 ring-white/25 backdrop-blur">
-              RL
-            </div>
-            <div>
-              <div className="text-sm font-semibold">Robotics Lab</div>
-              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/60">
-                Daily AX Briefing
-              </div>
-            </div>
-          </div>
+      {feedError && (
+        <p className={styles.feedNotice} role="status">
+          YouTube 영상 피드를 불러오지 못했습니다. {feedError}
+        </p>
+      )}
+      {feed && displayItems.length === 0 && (
+        <p className={styles.feedNotice} role="status">표시할 YouTube 영상이 없습니다.</p>
+      )}
 
-          <div className="mb-4 shrink-0">
-            <h2 className="text-xl font-bold tracking-[-0.02em] sm:text-2xl">
-              오늘 한눈에 보는 로보틱스 브리핑
-            </h2>
-            <p className="mt-1 text-xs text-white/55">
-              {feed?.feed ?? "Robotics Lab Daily Briefing"} · 매일 갱신
-            </p>
-          </div>
-
-          <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-3 overflow-y-auto pr-2 sm:grid-cols-2 lg:grid-cols-3 [scrollbar-gutter:stable]">
-            {displayItems.map((item) => (
-              <article
-                className="group relative aspect-[4/3] min-h-64 overflow-hidden rounded-2xl border border-white/15 bg-slate-900/70 shadow-lg shadow-black/10"
-                key={item.id}
-              >
-                {item.type === "video" && item.videoUrl ? (
-                  <video
-                    autoPlay
-                    className="absolute inset-0 h-full w-full bg-black object-cover"
-                    controls
-                    loop
-                    muted
-                    playsInline
-                    poster={item.imageUrl}
-                    src={item.videoUrl}
-                  />
-                ) : (
-                  <img
-                    alt={item.imageAlt}
-                    className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
-                    src={item.imageUrl}
-                  />
-                )}
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-black/5" />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4 pb-12 sm:p-5 sm:pb-12">
-                  <div className="mb-2 flex items-center gap-2">
-                    <span
-                      className="h-1.5 w-6 rounded-full"
-                      style={{ backgroundColor: item.accent }}
-                    />
-                    <span className="text-[9px] font-bold uppercase tracking-[0.13em] text-white/70">
-                      {item.label}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-bold leading-snug xl:text-base">
-                    {item.title}
-                  </h3>
-                  <p className="mt-2 text-[11px] leading-5 text-white/65 sm:text-xs">
-                    {item.summary}
-                  </p>
-                  <div className="mt-3 text-[10px] text-white/50">
-                    {item.source} · {formatPublishedAt(item.publishedAt)}
-                  </div>
-                </div>
-              </article>
-            ))}
-            {!feed && (
-              <div className="col-span-full grid min-h-52 place-items-center rounded-2xl border border-white/10 bg-white/5 text-sm text-white/50">
-                오늘의 콘텐츠를 불러오는 중입니다.
-              </div>
-            )}
-          </div>
-        </section>
-
-        <section className="flex min-h-screen items-center justify-center bg-white/80 px-8 py-12 backdrop-blur-xl sm:px-12 lg:sticky lg:top-0 lg:h-screen lg:min-h-0 lg:px-8">
-          <Card className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white px-7 py-9 shadow-xl shadow-slate-900/10 sm:px-8">
-            <div className="mb-8">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-primary">
-                Welcome to AX Portal
-              </p>
-              <h1 className="mt-2 text-2xl font-bold text-ink">AD 로그인</h1>
-              <p className="mt-2 text-sm leading-6 text-muted">
-                LG전자 계정으로 로그인하여 포털을 사용합니다.
-              </p>
-            </div>
-
-            <form className="grid gap-4" onSubmit={login}>
-          {error && (
-            <div
-              className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm leading-5 text-red-700"
-              role="alert"
-            >
-              {error}
-            </div>
-          )}
-          <label className="grid gap-1.5 text-xs font-semibold text-slate-600">
-            <span>AD 아이디</span>
-            <input
-              autoComplete="username"
-              autoFocus
-              className="h-11 rounded-lg border border-line bg-white px-3 text-sm font-normal outline-none focus:border-primary focus:ring-2 focus:ring-primary/10"
-              maxLength={255}
-              onChange={(event) => setUsername(event.target.value)}
-              placeholder="사번 또는 LGE 아이디"
-              required
-              value={username}
-            />
-          </label>
-          <label className="grid gap-1.5 text-xs font-semibold text-slate-600">
-            <span>비밀번호</span>
-            <input
-              autoComplete="current-password"
-              className="h-11 rounded-lg border border-line bg-white px-3 text-sm font-normal outline-none focus:border-primary focus:ring-2 focus:ring-primary/10"
-              maxLength={1024}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="AD 비밀번호"
-              required
-              type="password"
-              value={password}
-            />
-          </label>
-          <Button
-            className="mt-1 h-11 w-full"
-            disabled={submitting || !username.trim() || !password}
-            tone="primary"
-            type="submit"
-          >
-            {submitting ? "로그인 중..." : "AD 로그인"}
-          </Button>
-          <p className="text-center text-[11px] leading-5 text-muted">
-            사내망 또는 VPN 연결이 필요합니다.
-            <br />
-            아이디는 `사용자ID` 또는 `사용자ID@lge.com` 형식을 사용할 수 있습니다.
-          </p>
-            </form>
-          </Card>
-        </section>
+      <div className={styles.experience}>
+        <RobotLogin
+          debug={debug}
+          error={error}
+          onPasswordChange={setPassword}
+          onSubmit={login}
+          onUsernameChange={setUsername}
+          password={password}
+          submitting={submitting}
+          username={username}
+        />
+        <VideoRail
+          columnCount={columnsPerSide}
+          items={displayItems.filter((_, index) => index % 2 === 0)}
+          loading={!feed && !feedError}
+          side="left"
+        />
+        <VideoRail
+          columnCount={columnsPerSide}
+          items={displayItems.filter((_, index) => index % 2 === 1)}
+          loading={!feed && !feedError}
+          side="right"
+        />
       </div>
     </main>
   );

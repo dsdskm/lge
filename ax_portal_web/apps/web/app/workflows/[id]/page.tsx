@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useEffect, useState } from "react";
 import type {
-  PrototypeRunInput,
   WorkflowDefinition,
   WorkflowNode,
   WorkflowRun,
@@ -15,6 +14,7 @@ import { PageHeading } from "../../../components/page-heading";
 import { NodeEditor } from "../../../components/workflows/node-editor";
 import { apiRequest } from "../../../lib/api";
 import { useAgents, useSkills, useWorkflow } from "../../../lib/hooks";
+import { ResourceComments } from "../../../components/resource-comments";
 
 function moveStage(stages: WorkflowStage[], fromId: string, toId: string): WorkflowStage[] {
   const from = stages.findIndex((stage) => stage.id === fromId);
@@ -45,14 +45,26 @@ export default function WorkflowDetailPage({
   const [visibility, setVisibility] = useState<"public" | "private">("private");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [runInput, setRunInput] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [models, setModels] = useState<Array<{ id: string; label: string; provider: string }>>([]);
 
   useEffect(() => {
     if (workflow) {
       const nextDraft = structuredClone(workflow.definition);
+      if (nextDraft.stages.length === 0) {
+        nextDraft.stages.push({
+          id: `stage-${crypto.randomUUID().slice(0, 8)}`,
+          name: "첫 단계",
+          nodes: [],
+          knowledgeAgentIds: [],
+        });
+      }
       setDraft(nextDraft);
       setName(workflow.name);
       setDescription(workflow.description);
       setVisibility(workflow.visibility ?? "public");
+      setRunInput((current) => current ?? "{}");
       setSelectedStageId((current) =>
         current && nextDraft.stages.some((stage) => stage.id === current)
           ? current
@@ -60,6 +72,12 @@ export default function WorkflowDetailPage({
       );
     }
   }, [workflow]);
+
+  useEffect(() => {
+    void apiRequest<{ models: Array<{ id: string; label: string; provider: string }> }>("/api/llm/status")
+      .then((status) => setModels(status.models))
+      .catch((reason) => setActionError(reason instanceof Error ? reason.message : "모델 목록을 불러오지 못했습니다."));
+  }, []);
 
   useEffect(() => {
     if (!selectedRunId && runs.length > 0) {
@@ -70,6 +88,22 @@ export default function WorkflowDetailPage({
   if (loading) return <div className="py-16 text-center text-sm text-muted">Workflow를 불러오는 중...</div>;
   if (!workflow || !draft) return <div className="py-16 text-center text-sm text-muted">Workflow를 찾을 수 없습니다.</div>;
   const selectedStage = draft.stages.find((stage) => stage.id === selectedStageId) ?? null;
+  const executableAgents = agents.filter((agent) => agent.kind !== "copilot-link");
+  const executableSkills = skills.filter((skill) => skill.kind !== "document");
+  const selectedRun = runs.find((run) => run.id === selectedRunId) ?? runs[0];
+  const runNodes = draft.stages.flatMap((stage) => stage.nodes);
+  const previewSource = {
+    input: selectedRun?.input ?? (() => {
+      try { return JSON.parse(runInput ?? "{}"); } catch { return {}; }
+    })(),
+    steps: Object.fromEntries((selectedRun?.steps ?? []).flatMap((step, index) => {
+      const node = runNodes[index];
+      return node ? [[node.id, step.output]] : [];
+    })),
+  };
+  const hasUnsavedChanges = JSON.stringify(draft) !== JSON.stringify(workflow.definition)
+    || name !== workflow.name || description !== workflow.description || visibility !== workflow.visibility;
+  const hasConfiguredWorkflow = workflow.definition.stages.some((stage) => stage.nodes.length > 0);
 
   const updateNodes = (
     stageId: string,
@@ -83,6 +117,7 @@ export default function WorkflowDetailPage({
   };
 
   const save = async () => {
+    setActionError("");
     setSaving(true);
     try {
       const updated = await apiRequest<typeof workflow>(
@@ -99,44 +134,42 @@ export default function WorkflowDetailPage({
       );
       setWorkflow(updated);
       await refresh();
+      return true;
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "Workflow를 저장하지 못했습니다.");
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
   const run = async () => {
+    setActionError("");
+    let input: unknown;
+    try {
+      input = JSON.parse(runInput ?? "{}");
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        setActionError("실행 입력은 JSON 객체여야 합니다.");
+        return;
+      }
+    } catch {
+      setActionError("실행 입력의 JSON 형식을 확인해 주세요.");
+      return;
+    }
     setRunning(true);
     try {
+      if (hasUnsavedChanges && !(await save())) return;
       const runResult = await apiRequest<WorkflowRun>(
         `/api/workflows/${workflow.id}/runs`,
         {
           method: "POST",
-          body: JSON.stringify({
-            requirements: {
-              robotName: "Mobile Rover",
-              designBrief: "Indoor delivery robot",
-              dimensions: {
-                baseLength: 0.42,
-                baseWidth: 0.32,
-                bodyHeight: 0.14,
-                wheelRadius: 0.075,
-                wheelWidth: 0.035,
-                wheelTrack: 0.28,
-                chassisMass: 8,
-              },
-            },
-            scenario: {
-              durationSec: 8,
-              linearVelocity: 0.25,
-              angularVelocity: 0.1,
-              timeStep: 0.1,
-              obstacles: [],
-            },
-          } satisfies PrototypeRunInput),
+          body: JSON.stringify({ input }),
         },
       );
       setSelectedRunId(runResult.id);
       await refresh();
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "Workflow를 실행하지 못했습니다.");
     } finally {
       setRunning(false);
     }
@@ -151,7 +184,7 @@ export default function WorkflowDetailPage({
   return (
     <>
       <Link href="/workflows" className="mb-4 block text-sm text-muted hover:text-ink">← Workflow 목록</Link>
-      {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {(error || actionError) && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{actionError || error}</div>}
       <PageHeading
         title={workflow.name}
         description={workflow.description || "사용자 정의 단계와 노드로 구성된 Workflow"}
@@ -160,6 +193,7 @@ export default function WorkflowDetailPage({
             <select
               className="h-9 rounded-lg border border-line bg-white px-3 text-sm outline-none focus:border-primary"
               value={visibility}
+              disabled={saving || running}
               onChange={(event) =>
                 setVisibility(event.target.value as "public" | "private")
               }
@@ -167,14 +201,15 @@ export default function WorkflowDetailPage({
               <option value="private">비공개</option>
               <option value="public">공개</option>
             </select>
-            <Button onClick={() => void save()} disabled={saving}>{saving ? "저장 중..." : "구성 저장"}</Button>
-            <Button tone="primary" onClick={() => void run()} disabled={running || draft.stages.length === 0}>
-              {running ? "실행 중..." : "Workflow 실행"}
+            <Button onClick={() => void save()} disabled={saving || running}>{saving ? "저장 중..." : "구성 저장"}</Button>
+            <Button tone="primary" onClick={() => void run()} disabled={saving || running || !draft.stages.some((stage) => stage.nodes.length > 0)}>
+              {running ? "실행 중..." : hasUnsavedChanges ? "저장 후 실행" : "Workflow 실행"}
             </Button>
-            <Button tone="danger" onClick={() => void deleteWorkflow()}>삭제</Button>
+            <Button tone="danger" disabled={saving || running} onClick={() => void deleteWorkflow()}>삭제</Button>
           </div>
         }
       />
+      <fieldset disabled={saving || running} className="contents">
       <Card className="mb-5 p-5">
         <h2 className="mb-3 font-bold">Workflow 정보</h2>
         <div className="grid gap-3 md:grid-cols-[1fr_1.5fr]">
@@ -197,6 +232,21 @@ export default function WorkflowDetailPage({
             />
           </label>
         </div>
+      </Card>
+      <Card className="mb-5 p-5">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <label htmlFor="workflow-run-input" className="font-bold">실행 입력 (JSON)</label>
+        </div>
+        <textarea
+          id="workflow-run-input"
+          className="min-h-36 w-full rounded-lg border border-line bg-slate-950 p-3 font-mono text-xs leading-5 text-slate-100 outline-none focus:border-primary"
+          value={runInput ?? "{}"}
+          onChange={(event) => setRunInput(event.target.value)}
+          disabled={running}
+        />
+        <p className="mt-2 text-xs text-muted">
+          각 노드에서 input.필드 또는 steps.노드ID.필드로 참조합니다. 변경한 구성은 실행 전에 자동으로 저장합니다.
+        </p>
       </Card>
       <div className="grid gap-5">
         <Card className="overflow-hidden">
@@ -325,8 +375,13 @@ export default function WorkflowDetailPage({
                   {nodeIndex > 0 && <span className="text-slate-300">→</span>}
                   <NodeEditor
                     node={node}
-                    agents={agents}
-                    skills={skills}
+                    agents={executableAgents}
+                    skills={executableSkills}
+                    models={models}
+                    previewSource={previewSource}
+                    previousNodeIds={draft.stages.flatMap((stage) => stage.nodes).slice(
+                      0, draft.stages.flatMap((stage) => stage.nodes).findIndex((item) => item.id === node.id),
+                    ).map((item) => item.id)}
                     onChange={(next) => updateNodes(selectedStage.id, (nodes) =>
                       nodes.map((item) => item.id === node.id ? next : item),
                     )}
@@ -343,29 +398,46 @@ export default function WorkflowDetailPage({
             <div className="mt-3 flex gap-2">
               <Button
                 onClick={() => {
-                  const agent = agents.find((item) => item.stageId === selectedStage.id) ?? agents[0];
+                  const agent = executableAgents.find((item) => item.stageId === selectedStage.id) ?? executableAgents[0];
                   if (!agent) return;
                   updateNodes(selectedStage.id, (nodes) => [
                     ...nodes,
                     { id: crypto.randomUUID(), kind: "agent", agent: agent.id },
                   ]);
                 }}
-                disabled={agents.length === 0}
+                disabled={executableAgents.length === 0}
               >
                 + Agent
               </Button>
-              {skills[0] && (
+              {executableAgents.length === 0 && (
+                <Link className="inline-flex h-9 items-center rounded-lg border border-line px-3 text-xs font-semibold text-primary" href="/agents/new">
+                  Agent 먼저 만들기
+                </Link>
+              )}
+              {executableSkills[0] && (
                 <Button onClick={() => updateNodes(selectedStage.id, (nodes) => [
                   ...nodes,
-                  { id: crypto.randomUUID(), kind: "skill", skill: skills[0].id },
+                  { id: crypto.randomUUID(), kind: "skill", skill: executableSkills[0].id },
                 ])}>
                   + Skill
                 </Button>
               )}
+              <Button onClick={() => updateNodes(selectedStage.id, (nodes) => [
+                ...nodes,
+                {
+                  id: crypto.randomUUID(),
+                  kind: "transform",
+                  mode: "mapping",
+                  rules: [],
+                },
+              ])}>
+                + Transform
+              </Button>
             </div>
+            <p className="mt-2 text-xs text-muted">문서 Skill은 Agent 만들기에서 연결하고, API·매핑 Skill은 실행 노드로 추가합니다.</p>
           </Card>
         )}
-        <Card className="h-fit">
+        {hasConfiguredWorkflow && <Card className="h-fit">
           <div className="border-b border-line px-5 py-4"><h2 className="font-bold">실행 이력</h2></div>
           {runs.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted">실행 기록이 없습니다.</div>
@@ -384,8 +456,8 @@ export default function WorkflowDetailPage({
               </span>
             </button>
           ))}
-        </Card>
-        {selectedRunId && (() => {
+        </Card>}
+        {hasConfiguredWorkflow && selectedRunId && (() => {
           const selectedRun = runs.find((run) => run.id === selectedRunId);
           if (!selectedRun) return null;
           return (
@@ -445,6 +517,10 @@ export default function WorkflowDetailPage({
           );
         })()}
       </div>
+      </fieldset>
+      {hasConfiguredWorkflow && (
+        <Card className="mt-5 p-5"><ResourceComments key={id} targetType="workflow" targetId={id} initialOpen /></Card>
+      )}
     </>
   );
 }

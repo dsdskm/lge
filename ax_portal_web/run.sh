@@ -6,6 +6,5 @@ cd "$repo_root"
 
 ./scripts/kill-port.sh
 ./scripts/apim-host-setup.sh
-./scripts/db-setup.sh
 
 exec pnpm dev

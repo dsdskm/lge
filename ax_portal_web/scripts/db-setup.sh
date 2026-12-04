@@ -5,11 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 ENV_FILE="$ROOT_DIR/.env"
-DB_NAME="${1:-ax_portal}"
-DB_USER="${2:-ax_portal}"
 VOLUME_NAME="ax-portal-postgres-data"
 CONTAINER_NAME="ax-portal-postgres"
-ENV_TMP=""
+KEEP_DATA=false
 
 die() {
   echo "Error: $*" >&2
@@ -17,93 +15,76 @@ die() {
 }
 
 read_env_value() {
-  local key="$1"
-  awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' "$ENV_FILE"
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { parseEnv } from "node:util";
+    const values = parseEnv(readFileSync(process.argv[1], "utf8"));
+    process.stdout.write(values[process.argv[2]] ?? "");
+  ' "$ENV_FILE" "$1"
 }
 
-if [[ $# -gt 2 ]]; then
-  die "Usage: $0 [database_name] [database_user]"
+if [[ $# -eq 1 && "$1" == "--keep-data" ]]; then
+  KEEP_DATA=true
+elif [[ $# -ne 0 ]]; then
+  die "Usage: $0 [--keep-data]. Without --keep-data, all portal database data is deleted."
 fi
 
+if [[ ! -f "$ENV_FILE" ]]; then
+  die "A .env file is required in $ROOT_DIR. Copy .env.example to .env first."
+fi
+
+command -v node >/dev/null 2>&1 || die "Node.js is required to read .env."
+command -v docker >/dev/null 2>&1 || die "Docker is required to run the PostgreSQL container."
+
+DB_NAME="$(read_env_value POSTGRES_DB)"
+DB_USER="$(read_env_value POSTGRES_USER)"
+DB_PASSWORD="$(read_env_value POSTGRES_PASSWORD)"
+DB_PORT="$(read_env_value POSTGRES_PORT)"
+
 if [[ ! "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; then
-  die "Database name must use lowercase letters, digits and underscores."
+  die "POSTGRES_DB in .env must use lowercase letters, digits and underscores."
 fi
 
 if [[ ! "$DB_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; then
-  die "Database user must use lowercase letters, digits and underscores."
+  die "POSTGRES_USER in .env must use lowercase letters, digits and underscores."
 fi
 
-if [[ ! -f "$ENV_FILE" || ! -w "$ENV_FILE" ]]; then
-  die "A writable .env file is required in $ROOT_DIR. Copy .env.example to .env first."
+if [[ -z "$DB_PASSWORD" ]]; then
+  die "Set POSTGRES_PASSWORD in .env before running this script."
 fi
 
-command -v docker >/dev/null 2>&1 || die "Docker is required to run the PostgreSQL container."
-command -v openssl >/dev/null 2>&1 || die "OpenSSL is required to generate a database password."
 docker info >/dev/null 2>&1 || die "Docker is not running or the current user cannot access it."
 
-if docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
-  CONFIGURED_DB="$(read_env_value POSTGRES_DB)"
-  CONFIGURED_USER="$(read_env_value POSTGRES_USER)"
-  DB_PASSWORD="$(read_env_value POSTGRES_PASSWORD)"
+# Keep Compose's shell-variable precedence from overriding the selected .env credentials.
+export POSTGRES_DB="$DB_NAME" POSTGRES_USER="$DB_USER" POSTGRES_PASSWORD="$DB_PASSWORD"
+export POSTGRES_PORT="${DB_PORT:-5432}"
+docker compose --env-file "$ENV_FILE" config --quiet
 
-  [[ "$CONFIGURED_DB" == "$DB_NAME" ]] ||
-    die "Volume '$VOLUME_NAME' already exists with different database settings. Its data was left untouched."
-  [[ "$CONFIGURED_USER" == "$DB_USER" ]] ||
-    die "Volume '$VOLUME_NAME' already exists with different database settings. Its data was left untouched."
-  [[ -n "$DB_PASSWORD" ]] ||
-    die "Volume '$VOLUME_NAME' already exists, but POSTGRES_PASSWORD is empty in .env. Restore its original credentials."
-else
-  DB_PASSWORD="$(openssl rand -hex 32)"
+if [[ "$KEEP_DATA" == false ]]; then
+  echo "WARNING: Deleting all data in '$CONTAINER_NAME' and volume '$VOLUME_NAME'."
+  if docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+    docker container rm --force "$CONTAINER_NAME"
+  fi
+  if docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
+    docker volume rm "$VOLUME_NAME"
+  fi
 fi
 
-ENV_TMP="$(mktemp "$ROOT_DIR/.env.setup.XXXXXX")"
-trap 'if [[ -n "${ENV_TMP:-}" ]]; then rm -f "$ENV_TMP"; fi' EXIT
-
-DB_NAME="$DB_NAME" \
-DB_USER="$DB_USER" \
-DB_PASSWORD="$DB_PASSWORD" \
-CONTAINER_POSTGRES_HOST="$CONTAINER_NAME" \
-awk '
-  BEGIN {
-    values["POSTGRES_DB"] = ENVIRON["DB_NAME"]
-    values["POSTGRES_USER"] = ENVIRON["DB_USER"]
-    values["POSTGRES_PASSWORD"] = ENVIRON["DB_PASSWORD"]
-    values["CONTAINER_POSTGRES_HOST"] = ENVIRON["CONTAINER_POSTGRES_HOST"]
-  }
-  {
-    key = $0
-    sub(/^[[:space:]]*/, "", key)
-    if (key ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
-      sub(/=.*/, "", key)
-      if (key in values) {
-        print key "=" values[key]
-        seen[key] = 1
-        next
-      }
-    }
-    print
-  }
-  END {
-    for (key in values) {
-      if (!(key in seen)) print key "=" values[key]
-    }
-  }
-' "$ENV_FILE" > "$ENV_TMP"
-
-chmod 600 "$ENV_TMP"
-mv "$ENV_TMP" "$ENV_FILE"
-ENV_TMP=""
-
-docker compose up -d "$CONTAINER_NAME"
+docker compose --env-file "$ENV_FILE" up -d "$CONTAINER_NAME"
 
 for ((attempt = 0; attempt < 90; attempt++)); do
   HEALTH_STATUS="$(
     docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$CONTAINER_NAME" 2>/dev/null || true
   )"
   if [[ "$HEALTH_STATUS" == "healthy" ]]; then
+    PGPASSWORD="$DB_PASSWORD" PGUSER="$DB_USER" PGDATABASE="$DB_NAME" \
+      docker exec --env PGPASSWORD --env PGUSER --env PGDATABASE \
+        --env PGCONNECT_TIMEOUT=5 "$CONTAINER_NAME" \
+        psql --host 127.0.0.1 --no-password --command "SELECT 1" >/dev/null ||
+      die "Database authentication failed with .env credentials. Restore the original credentials or run $0 without --keep-data to DELETE and recreate the portal database."
     echo "Database container '$CONTAINER_NAME' is healthy."
     echo "Database '$DB_NAME' and role '$DB_USER' are configured."
-    echo "Credentials were written to .env (mode 600); the password was not printed."
+    echo "Using credentials from .env; .env was not modified."
     echo "Next, run: ./run-container.sh"
     exit 0
   fi

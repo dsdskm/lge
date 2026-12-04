@@ -2,29 +2,49 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { emptyWorkflowDefinition } from "@workflow/shared";
+import { useState } from "react";
 import type { Workflow } from "@workflow/shared";
 import { Button, Card } from "../../components/ui";
 import { PageHeading } from "../../components/page-heading";
 import { apiRequest } from "../../lib/api";
-import { useDashboard } from "../../lib/hooks";
+import { useCreationHeaders, useDashboard } from "../../lib/hooks";
+import { WorkflowRunHistory } from "../../components/workflows/run-history";
 
 export default function WorkflowsPage() {
   const router = useRouter();
+  const creationHeaders = useCreationHeaders();
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
   const { dashboard, loading, error, refresh } = useDashboard();
 
   const createWorkflow = async () => {
+    if (creating) return;
+    setCreating(true);
+    setCreateError("");
+    const body = JSON.stringify({
+      name: `새 Workflow ${dashboard.workflows.length + 1}`,
+      description: "",
+      definition: {
+        stages: [{
+          id: `stage-${crypto.randomUUID().slice(0, 8)}`,
+          name: "첫 단계",
+          nodes: [],
+          knowledgeAgentIds: [],
+        }],
+      },
+      visibility: "private",
+    });
+    try {
     const workflow = await apiRequest<Workflow>("/api/workflows", {
       method: "POST",
-      body: JSON.stringify({
-        name: `새 Workflow ${dashboard.workflows.length + 1}`,
-        description: "",
-        definition: emptyWorkflowDefinition,
-        visibility: "private",
-      }),
+      headers: creationHeaders(body),
+      body,
     });
     await refresh();
     router.push(`/workflows/${workflow.id}`);
+    } catch (reason) {
+      setCreateError(reason instanceof Error ? reason.message : "Workflow를 등록하지 못했습니다.");
+    } finally { setCreating(false); }
   };
 
   const deleteWorkflow = async (workflow: Workflow) => {
@@ -35,11 +55,11 @@ export default function WorkflowsPage() {
 
   return (
     <>
-      {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {(error || createError) && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">{createError || error}</div>}
       <PageHeading
         title="Workflows"
         description="단계와 노드를 자유롭게 조합해 Workflow를 구성합니다."
-        action={<Button tone="primary" onClick={() => void createWorkflow()}>+ Workflow 만들기</Button>}
+        action={<Button tone="primary" disabled={creating || loading} onClick={() => void createWorkflow()}>{creating ? "등록 중..." : "+ Workflow 만들기"}</Button>}
       />
       <Card>
         {loading ? (
@@ -60,6 +80,7 @@ export default function WorkflowsPage() {
           </div>
         ))}
       </Card>
+      <WorkflowRunHistory runs={dashboard.recentRuns} loading={loading} onRefresh={() => void refresh()} />
     </>
   );
 }

@@ -160,6 +160,8 @@ export interface AgentAvailability {
   guidance: string;
   baseUrl: string;
   executionPath: string;
+  httpMethod?: SkillHttpMethod;
+  restConfig?: SkillRestConfig;
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   isBuiltin: boolean;
@@ -170,6 +172,7 @@ export interface AgentAvailability {
   updatedById?: string | null;
   kind?: "rest" | "prompt" | "copilot-link";
   model?: string | null;
+  options?: AgentSamplingOptions;
   systemPrompt?: string;
   skillIds?: string[];
   attachments?: AgentAttachment[];
@@ -183,6 +186,13 @@ export interface AgentAttachment {
   content: string;
 }
 
+export interface AgentSamplingOptions {
+  temperature?: number;
+  topP?: number;
+  frequencyPenalty?: number;
+  maxCompletionTokens?: number;
+}
+
 export interface AgentInput {
   stageId: WorkflowStageId;
   name: string;
@@ -190,11 +200,14 @@ export interface AgentInput {
   guidance?: string;
   baseUrl?: string;
   executionPath?: string;
+  httpMethod?: SkillHttpMethod;
+  restConfig?: Partial<SkillRestConfig>;
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   visibility?: ResourceVisibility;
   kind?: "rest" | "prompt" | "copilot-link";
   model?: string;
+  options?: AgentSamplingOptions;
   systemPrompt?: string;
   skillIds?: string[];
   attachments?: AgentAttachment[];
@@ -271,9 +284,40 @@ export interface LabTool {
   createdById?: string | null;
   updatedById?: string | null;
 }
+export type FileLibraryKind = "tool" | "data";
+export interface DataResource extends LabTool {
+  tags: string[];
+}
 
 export type ContentKind = "article" | "post" | "resource" | "video";
 export type ContentStatus = "draft" | "published";
+
+export type DailyVideoTopic = "ai" | "robotics" | "humanoid";
+
+export interface DailyVideoItem {
+  id: string;
+  videoId: string;
+  type: "video";
+  title: string;
+  summary: string;
+  source: string;
+  publishedAt: string;
+  imageUrl: string;
+  imageAlt: string;
+  linkUrl: string;
+  label: string;
+  accent: string;
+  topic: DailyVideoTopic;
+  durationSeconds: number;
+}
+
+export interface DailyVideoFeed {
+  feed: string;
+  updatedAt: string;
+  items: DailyVideoItem[];
+}
+
+export type AccountRole = "master" | "user";
 
 export interface AuthUser {
   id: string;
@@ -282,6 +326,89 @@ export interface AuthUser {
   department: string;
   departmentCode: string;
   description: string;
+  role: AccountRole;
+}
+
+export type AccountIdentity = Omit<AuthUser, "role">;
+
+export interface PortalAccount extends AuthUser {
+  isActive: boolean;
+  isProtectedMaster: boolean;
+  lastLoginAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const portalNavigation = [
+  { id: "overview", href: "/", label: "Dashboard" },
+  { id: "workspace", href: "/workspace", label: "내 Workspace" },
+  { id: "contents", href: "/contents", label: "Contents" },
+  { id: "workflows", href: "/workflows", label: "Workflows" },
+  { id: "agents", href: "/agents", label: "Agents" },
+  { id: "skills", href: "/skills", label: "Skills" },
+  { id: "data", href: "/data", label: "Data" },
+  { id: "tools", href: "/tools", label: "Tools" },
+  { id: "board", href: "/board", label: "자유 게시판" },
+  { id: "llm", href: "/llm", label: "LLM" },
+] as const;
+
+export type PortalMenuId = (typeof portalNavigation)[number]["id"];
+export type PortalMenu = (typeof portalNavigation)[number] & { visible: boolean };
+
+export const clawRewards = {
+  login: 1, workflow: 5, agent: 5, skill: 5, tool: 5, data: 5, post: 5, comment: 1,
+} as const;
+export type ClawActivity = keyof typeof clawRewards;
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+export interface ClawEntry {
+  eventKey: string;
+  activity: ClawActivity;
+  amount: number;
+  createdAt: string;
+}
+export interface ClawHistory extends PageResult<ClawEntry> {
+  balance: number;
+}
+export const commentTargetTypes = ["workflow", "agent", "skill", "tool", "data", "post"] as const;
+export type CommentTargetType = (typeof commentTargetTypes)[number];
+export interface ResourceComment {
+  id: string;
+  parentId: string | null;
+  body: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  canEdit: boolean;
+  canDelete: boolean;
+}
+export interface BoardPost {
+  id: string;
+  title: string;
+  body: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+  updatedAt: string;
+  canEdit: boolean;
+  canDelete: boolean;
+  visibility: ResourceVisibility;
+  tags: string[];
+  attachments: BoardAttachment[];
+}
+export type BoardPostSummary = Omit<BoardPost, "body" | "attachments">;
+export interface BoardAttachment {
+  id: string;
+  name: string;
+  mediaType: string;
+  size: number;
+  url: string;
 }
 
 export type ResourceVisibility = "public" | "private";
@@ -329,6 +456,25 @@ export interface WorkMapping {
   source: string;
 }
 
+export type WorkflowTransformOperation =
+  | "copy"
+  | "string"
+  | "number"
+  | "boolean"
+  | "json"
+  | "template"
+  | "uppercase"
+  | "lowercase"
+  | "split"
+  | "join";
+
+export interface WorkflowTransformRule extends WorkMapping {
+  operation?: WorkflowTransformOperation;
+  argument?: string;
+  fallback?: unknown;
+  required?: boolean;
+}
+
 export interface WorkflowAgentNode {
   id: string;
   kind: "agent";
@@ -341,9 +487,94 @@ export interface WorkflowSkillNode {
   id: string;
   kind: "skill";
   skill: string;
+  inputMappings?: WorkMapping[];
 }
 
-export type WorkflowNode = WorkflowAgentNode | WorkflowSkillNode;
+export interface WorkflowTransformNode {
+  id: string;
+  kind: "transform";
+  mode: "mapping" | "llm";
+  rules?: WorkflowTransformRule[];
+  inputMappings?: WorkMapping[];
+  model?: string;
+  instructions?: string;
+}
+
+export type WorkflowNode = WorkflowAgentNode | WorkflowSkillNode | WorkflowTransformNode;
+
+function transformGetPath(source: Record<string, unknown>, path: string): unknown {
+  const parts = path.split(".");
+  let value: unknown = source;
+  for (const part of parts) {
+    if (typeof value !== "object" || value === null || Array.isArray(value) || !(part in value)) {
+      return undefined;
+    }
+    value = (value as Record<string, unknown>)[part];
+  }
+  return value;
+}
+
+function transformSetPath(target: Record<string, unknown>, path: string, value: unknown) {
+  const parts = path.split(".");
+  let current = target;
+  for (const part of parts.slice(0, -1)) {
+    const next = current[part];
+    if (typeof next !== "object" || next === null || Array.isArray(next)) {
+      current[part] = {};
+    }
+    current = current[part] as Record<string, unknown>;
+  }
+  current[parts.at(-1)!] = value;
+}
+
+export function applyWorkflowTransform(
+  rules: WorkflowTransformRule[],
+  source: Record<string, unknown>,
+): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  for (const rule of rules) {
+    let value = transformGetPath(source, rule.source);
+    if (value === undefined || value === null) {
+      if (rule.fallback !== undefined) value = rule.fallback;
+      else if (rule.required) throw new Error(`필수 변환 입력이 없습니다: ${rule.source}`);
+      else continue;
+    }
+    switch (rule.operation ?? "copy") {
+      case "string": value = String(value); break;
+      case "number": {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) throw new Error(`숫자로 변환할 수 없습니다: ${rule.source}`);
+        value = parsed;
+        break;
+      }
+      case "boolean": {
+        const normalized = String(value).trim().toLowerCase();
+        if (!["true", "false", "1", "0", "yes", "no"].includes(normalized)) {
+          throw new Error(`불리언으로 변환할 수 없습니다: ${rule.source}`);
+        }
+        value = ["true", "1", "yes"].includes(normalized);
+        break;
+      }
+      case "json": {
+        try { value = typeof value === "string" ? JSON.parse(value) : value; }
+        catch { throw new Error(`JSON으로 변환할 수 없습니다: ${rule.source}`); }
+        break;
+      }
+      case "template":
+        value = (rule.argument ?? "").replace(/\{\{([^}]+)\}\}/g, (_match, path: string) =>
+          String(transformGetPath(source, path.trim()) ?? ""),
+        );
+        break;
+      case "uppercase": value = String(value).toUpperCase(); break;
+      case "lowercase": value = String(value).toLowerCase(); break;
+      case "split": value = String(value).split(rule.argument ?? ","); break;
+      case "join": value = Array.isArray(value) ? value.join(rule.argument ?? ",") : String(value); break;
+      case "copy": break;
+    }
+    transformSetPath(output, rule.target, value);
+  }
+  return output;
+}
 
 export interface WorkflowStage {
   id: string;
@@ -399,11 +630,13 @@ export interface WorkflowRun {
   startedAt: string;
   finishedAt: string | null;
   errorSummary: string | null;
-  input?: PrototypeRunInput;
+  input?: WorkflowRunInput;
   output?: PrototypeRunOutput | null;
   steps?: WorkflowRunStep[];
   executedById?: string | null;
 }
+
+export type WorkflowRunInput = Record<string, unknown>;
 
 export interface PrototypeRunInput {
   requirements: {
@@ -458,4 +691,18 @@ export interface DashboardData {
     activeWorkflows: number;
     recentRuns: number;
   };
+}
+
+export interface WorkspaceItem {
+  id: string;
+  name: string;
+  description: string;
+  visibility?: ResourceVisibility;
+}
+
+export interface WorkspaceData {
+  workflows: WorkspaceItem[];
+  agents: WorkspaceItem[];
+  skills: WorkspaceItem[];
+  tools: WorkspaceItem[];
 }

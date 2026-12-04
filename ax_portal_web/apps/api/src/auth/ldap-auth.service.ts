@@ -7,10 +7,11 @@ import {
 import { ConfigService } from "@nestjs/config";
 import ldap from "ldapjs";
 import type { Attribute, Client, Error as LdapError, SearchEntry } from "ldapjs";
-import type { AuthUser } from "@workflow/shared";
+import type { AccountIdentity } from "@workflow/shared";
+import { testAccount } from "./test-account.js";
 
 export interface LdapAuthenticationResult {
-  user: AuthUser;
+  user: AccountIdentity;
 }
 
 function pick(entry: Record<string, string | string[]>, key: string): string {
@@ -71,16 +72,7 @@ export class LdapAuthService {
     }
 
     if (username === "test" && password === "test") {
-      return {
-        user: {
-          id: "test",
-          name: "Test User",
-          mail: "test@lge.com",
-          department: "TEST",
-          departmentCode: "",
-          description: "",
-        },
-      };
+      return { user: { ...testAccount } };
     }
 
     const url = this.config.get("LDAP_URL", "ldaps://lgesaads03.lge.net");

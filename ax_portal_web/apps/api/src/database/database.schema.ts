@@ -1,4 +1,15 @@
+import { clawRewards } from "@workflow/shared";
+
 export const databaseSchema = `
+  CREATE TABLE IF NOT EXISTS daily_video_feeds (
+    id TEXT PRIMARY KEY,
+    items JSONB NOT NULL DEFAULT '[]'::jsonb
+      CHECK (jsonb_typeof(items) = 'array'),
+    updated_at TIMESTAMPTZ
+  );
+  ALTER TABLE daily_video_feeds
+    ADD COLUMN IF NOT EXISTS selection_version INTEGER NOT NULL DEFAULT 0;
+
   CREATE TABLE IF NOT EXISTS portal_users (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
@@ -11,6 +22,36 @@ export const databaseSchema = `
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  ALTER TABLE portal_users
+    ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user'
+      CHECK (role IN ('master', 'user')),
+    ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS session_version UUID NOT NULL DEFAULT gen_random_uuid();
+  UPDATE portal_users SET role = 'master', is_active = TRUE
+    WHERE (LOWER(id) = 'test' OR LOWER(mail) = 'kkh.kim@lge.com')
+      AND (role <> 'master' OR NOT is_active);
+
+  CREATE TABLE IF NOT EXISTS portal_menu_settings (
+    id TEXT PRIMARY KEY,
+    visible BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS portal_chat_settings (
+    id TEXT PRIMARY KEY DEFAULT 'default',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    search_catalog BOOLEAN NOT NULL DEFAULT TRUE,
+    system_instructions TEXT NOT NULL DEFAULT '당신은 Robotics Lab Portal 안내 및 설계 도우미입니다. 포털에 제공된 정보와 등록 자산만 근거로 답변하고 외부 검색이나 추측을 사용하지 마세요.',
+    welcome_message TEXT NOT NULL DEFAULT '안녕하세요. 현재 포털에 등록된 Workflow, Agent, Skill, Tool, Contents를 기준으로 안내해 드릴게요.',
+    model_preference TEXT NOT NULL DEFAULT 'auto'
+      CHECK (model_preference IN ('auto', 'claude', 'azure')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  INSERT INTO portal_chat_settings (id) VALUES ('default') ON CONFLICT (id) DO NOTHING;
+  ALTER TABLE portal_chat_settings
+    ADD COLUMN IF NOT EXISTS search_catalog BOOLEAN NOT NULL DEFAULT TRUE,
+    ADD COLUMN IF NOT EXISTS system_instructions TEXT NOT NULL DEFAULT '당신은 Robotics Lab Portal 안내 및 설계 도우미입니다. 포털에 제공된 정보와 등록 자산만 근거로 답변하고 외부 검색이나 추측을 사용하지 마세요.';
 
   CREATE TABLE IF NOT EXISTS audit_logs (
     id UUID PRIMARY KEY,
@@ -139,7 +180,11 @@ export const databaseSchema = `
   ALTER TABLE agent_catalog
     ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'rest'
       CHECK (kind IN ('rest', 'prompt', 'copilot-link')),
+    ADD COLUMN IF NOT EXISTS http_method TEXT NOT NULL DEFAULT 'POST'
+      CHECK (http_method IN ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')),
+    ADD COLUMN IF NOT EXISTS rest_config JSONB NOT NULL DEFAULT '{}'::jsonb,
     ADD COLUMN IF NOT EXISTS model TEXT,
+    ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb,
     ADD COLUMN IF NOT EXISTS system_prompt TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS skill_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -236,4 +281,109 @@ export const databaseSchema = `
     ON contents(status, published_at DESC, updated_at DESC);
   CREATE INDEX IF NOT EXISTS idx_audit_logs_resource
     ON audit_logs(resource_type, resource_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS claw_ledger (
+    event_key TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    activity TEXT NOT NULL CHECK (activity IN ('login', 'workflow', 'agent', 'skill', 'tool', 'post', 'comment')),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_claw_user_created
+    ON claw_ledger(user_id, created_at DESC, event_key);
+  ALTER TABLE claw_ledger DROP CONSTRAINT IF EXISTS claw_ledger_activity_check;
+  ALTER TABLE claw_ledger ADD CONSTRAINT claw_ledger_activity_check
+    CHECK (activity IN ('login', 'workflow', 'agent', 'skill', 'tool', 'data', 'post', 'comment'));
+
+  CREATE TABLE IF NOT EXISTS board_posts (
+    id UUID PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_by_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+  );
+  CREATE INDEX IF NOT EXISTS idx_board_created
+    ON board_posts(created_at DESC, id) WHERE deleted_at IS NULL;
+  ALTER TABLE board_posts
+    ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public'
+      CHECK (visibility IN ('public', 'private')),
+    ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+  CREATE INDEX IF NOT EXISTS idx_board_tags ON board_posts USING GIN(tags);
+  CREATE TABLE IF NOT EXISTS board_attachments (
+    id UUID PRIMARY KEY,
+    post_id UUID REFERENCES board_posts(id),
+    created_by_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ DEFAULT NOW() + INTERVAL '24 hours'
+  );
+  CREATE INDEX IF NOT EXISTS idx_board_attachments_post ON board_attachments(post_id);
+  CREATE INDEX IF NOT EXISTS idx_board_attachments_expiry ON board_attachments(expires_at)
+    WHERE expires_at IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS resource_comments (
+    id UUID PRIMARY KEY,
+    target_type TEXT NOT NULL CHECK (target_type IN ('workflow', 'agent', 'skill', 'tool', 'post')),
+    target_id TEXT NOT NULL,
+    parent_id UUID REFERENCES resource_comments(id),
+    body TEXT NOT NULL,
+    created_by_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+  );
+  CREATE INDEX IF NOT EXISTS idx_comments_target
+    ON resource_comments(target_type, target_id, created_at, id);
+  ALTER TABLE resource_comments DROP CONSTRAINT IF EXISTS resource_comments_target_type_check;
+  ALTER TABLE resource_comments ADD CONSTRAINT resource_comments_target_type_check
+    CHECK (target_type IN ('workflow', 'agent', 'skill', 'tool', 'data', 'post'));
+
+  ${["workflows", "agent_catalog", "skill_catalog"].map((table) => `
+    ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS claw_request_id UUID;
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_${table}_creation_request
+      ON ${table}(created_by_id, claw_request_id);
+  `).join("\n")}
+  ALTER TABLE tools
+    ADD COLUMN IF NOT EXISTS claw_request_id UUID,
+    ADD COLUMN IF NOT EXISTS resource_kind TEXT NOT NULL DEFAULT 'tool'
+      CHECK (resource_kind IN ('tool', 'data')),
+    ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+  DROP INDEX IF EXISTS ux_tools_creation_request;
+  CREATE UNIQUE INDEX ux_tools_creation_request ON tools(resource_kind, created_by_id, claw_request_id);
+
+  -- Keep creation and its reward atomic, including existing resource creation paths.
+  CREATE OR REPLACE FUNCTION award_creation_claw() RETURNS TRIGGER AS $$
+  DECLARE
+    claw_activity TEXT := TG_ARGV[0];
+  BEGIN
+    IF TG_ARGV[0] = 'tool' AND to_jsonb(NEW)->>'resource_kind' = 'data' THEN
+      claw_activity := 'data';
+    END IF;
+    IF NEW.created_by_id IS NOT NULL THEN
+      INSERT INTO claw_ledger(event_key, user_id, activity, amount)
+      VALUES (
+        claw_activity || ':' || NEW.created_by_id || ':' ||
+          COALESCE(to_jsonb(NEW)->>'claw_request_id', NEW.id::text),
+        NEW.created_by_id, claw_activity,
+        CASE WHEN claw_activity='data' THEN ${clawRewards.data} ELSE TG_ARGV[1]::integer END
+      )
+      ON CONFLICT (event_key) DO NOTHING;
+    END IF;
+    RETURN NEW;
+  END;
+  $$ LANGUAGE plpgsql;
+  ${([
+    ["workflows", "workflow"], ["agent_catalog", "agent"], ["skill_catalog", "skill"],
+    ["tools", "tool"], ["board_posts", "post"], ["resource_comments", "comment"],
+  ] as const).map(([table, activity]) => `
+    DROP TRIGGER IF EXISTS claw_on_create ON ${table};
+    CREATE TRIGGER claw_on_create AFTER INSERT ON ${table}
+      FOR EACH ROW EXECUTE FUNCTION award_creation_claw('${activity}', '${clawRewards[activity]}');
+  `).join("\n")}
 `;

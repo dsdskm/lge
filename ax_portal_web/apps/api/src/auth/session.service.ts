@@ -3,8 +3,12 @@ import { ConfigService } from "@nestjs/config";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AuthUser } from "@workflow/shared";
 
-type SessionPayload = {
+export type SessionAccount = {
   user: AuthUser;
+  sessionVersion: string;
+};
+
+type SessionPayload = SessionAccount & {
   expiresAt: number;
 };
 
@@ -23,10 +27,10 @@ export class SessionService {
     }
   }
 
-  create(user: AuthUser): { value: string; maxAgeSeconds: number } {
+  create(account: SessionAccount): { value: string; maxAgeSeconds: number } {
     const maxAgeSeconds = Number(this.config.get("AUTH_SESSION_TTL_SECONDS", "28800"));
     const payload = Buffer.from(
-      JSON.stringify({ user, expiresAt: Date.now() + maxAgeSeconds * 1000 }),
+      JSON.stringify({ ...account, expiresAt: Date.now() + maxAgeSeconds * 1000 }),
     ).toString("base64url");
     return {
       value: `${payload}.${this.sign(payload)}`,
@@ -34,7 +38,7 @@ export class SessionService {
     };
   }
 
-  verify(value: string | undefined): AuthUser {
+  verify(value: string | undefined): SessionAccount {
     if (!value) throw new UnauthorizedException("로그인이 필요합니다.");
     const [payload, signature, extra] = value.split(".");
     if (!payload || !signature || extra) {
@@ -55,12 +59,14 @@ export class SessionService {
       if (
         !session.user ||
         typeof session.user.id !== "string" ||
+        typeof session.sessionVersion !== "string" ||
+        !session.sessionVersion ||
         typeof session.expiresAt !== "number" ||
         session.expiresAt <= Date.now()
       ) {
         throw new Error("invalid session");
       }
-      return session.user;
+      return { user: session.user, sessionVersion: session.sessionVersion };
     } catch {
       throw new UnauthorizedException("세션이 만료되었습니다.");
     }

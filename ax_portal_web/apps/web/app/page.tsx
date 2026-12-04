@@ -36,7 +36,7 @@ export default function OverviewPage() {
     <>
       {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       <PageHeading
-        title="대시보드"
+        title="Dashboard"
         description="Workflow 구성과 실행 현황을 한곳에서 확인합니다."
         action={<Button tone="primary" onClick={() => void createWorkflow()}>+ Workflow 만들기</Button>}
       />

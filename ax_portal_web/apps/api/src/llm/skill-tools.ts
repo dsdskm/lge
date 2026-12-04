@@ -1,7 +1,7 @@
 import { BadRequestException } from "@nestjs/common";
 import type { Skill, SkillBodyType } from "@workflow/shared";
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
-import { pathParamNames } from "../portal/skill-rest-config.js";
+import { pathParamNames } from "../portal/skills/skill-rest-config.js";
 import { LLM_MAX_SKILLS } from "./llm.constants.js";
 
 export const SKILL_RESULT_MAX_CHARS = 20_000;

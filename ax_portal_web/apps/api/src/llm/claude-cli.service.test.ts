@@ -5,6 +5,8 @@ import type { SkillCallLog } from "./llm-run.service.js";
 import type { SkillInvocation } from "./skill-tools.js";
 import {
   createClaudeSkillTool,
+  claudeCommand,
+  claudeConfigDirectory,
   formatClaudeConversation,
   parseClaudeAuthStatus,
   resolvedModelName,
@@ -69,6 +71,22 @@ test("Claude prompts preserve speaker labels for multi-turn conversations", () =
       "User:\n앞선 내용을 요약해줘",
     ].join("\n\n"),
   );
+});
+
+test("Claude config directories are isolated per portal user", () => {
+  const previous = process.env.CLAUDE_USERS_CONFIG_ROOT;
+  delete process.env.CLAUDE_USERS_CONFIG_ROOT;
+  assert.notEqual(claudeConfigDirectory("alice"), claudeConfigDirectory("bob"));
+  assert.equal(claudeConfigDirectory("alice"), claudeConfigDirectory("alice"));
+  assert.doesNotMatch(claudeConfigDirectory("../../alice"), /\\.\\.\\./);
+  assert.match(claudeConfigDirectory("alice"), /\.data\/claude-users\//);
+  if (previous === undefined) delete process.env.CLAUDE_USERS_CONFIG_ROOT;
+  else process.env.CLAUDE_USERS_CONFIG_ROOT = previous;
+});
+
+test("Claude command resolves the API package binary in local development", () => {
+  const command = claudeCommand();
+  assert.ok(command === "claude" || command.endsWith("apps/api/node_modules/.bin/claude"));
 });
 
 test("Claude REST Skill tools execute and record the invocation", async () => {

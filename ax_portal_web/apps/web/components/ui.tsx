@@ -52,3 +52,16 @@ export function Field({
     </label>
   );
 }
+
+export function Pagination({ page, pageSize, total, onChange, disabled = false }: {
+  page: number; pageSize: number; total: number; onChange: (page: number) => void; disabled?: boolean;
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  return (
+    <nav aria-label="페이지 이동" className="mt-4 flex items-center justify-center gap-4 text-sm">
+      <Button type="button" disabled={disabled || page <= 1} onClick={() => onChange(page - 1)}>이전</Button>
+      <span>{page} / {pages} · 총 {total}개</span>
+      <Button type="button" disabled={disabled || page >= pages} onClick={() => onChange(page + 1)}>다음</Button>
+    </nav>
+  );
+}

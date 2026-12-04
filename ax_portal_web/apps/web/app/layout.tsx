@@ -3,8 +3,8 @@ import "./globals.css";
 import { AppShell } from "../components/app-shell";
 
 export const metadata: Metadata = {
-  title: "Robotics Lab AX Portal",
-  description: "Robotics Lab AX Portal",
+  title: "Robotics Lab Portal",
+  description: "Robotics Lab Portal",
 };
 
 export default function RootLayout({

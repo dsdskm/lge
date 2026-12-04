@@ -1,15 +1,15 @@
 import { BadGatewayException, BadRequestException, Injectable } from "@nestjs/common";
-import type { AuthUser, Skill } from "@workflow/shared";
+import type { AgentAttachment, AgentAvailability, AuthUser, Skill } from "@workflow/shared";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { AzureOpenAIService, requireText, type AzureCompletionInput, type AzureCompletionOutput, type AzureSamplingOptions } from "./azure-openai.service.js";
 import {
   isClaudeCliModel,
+  isAzureModel,
   LLM_MAX_TOOL_ROUNDS,
   type AzureModel,
   type LlmModel,
 } from "./llm.constants.js";
 import { ClaudeCliService } from "./claude-cli.service.js";
-import { PortalService } from "../portal/portal.service.js";
 import {
   invokeRestSkill,
   resolveSkills,
@@ -72,6 +72,18 @@ export interface LlmRunDeps {
   complete: (input: AzureCompletionInput) => Promise<AzureCompletionOutput>;
   skills: Skill[];
   fetchImpl?: typeof fetch;
+}
+
+function documentSkillContext(skills: Skill[]): string {
+  return skills.map((skill) =>
+    `--- SKILL: ${skill.name} ---\n${skill.guidance}\n${skill.markdown ?? ""}\n${attachmentContext(skill.attachments ?? [])}`,
+  ).join("\n\n");
+}
+
+function attachmentContext(attachments: AgentAttachment[]): string {
+  return attachments.map((item) =>
+    `--- ${item.name} ---\n${Buffer.from(item.content, "base64").toString("utf8")}`,
+  ).join("\n\n");
 }
 
 /** 선택된 Skill 을 도구로 노출하고, 모델이 도구를 부르면 실행해서 결과를 되돌려 준다. */
@@ -171,34 +183,88 @@ export class LlmRunService {
   constructor(
     private readonly azure: AzureOpenAIService,
     private readonly claude: ClaudeCliService,
-    private readonly portal: PortalService,
     private readonly accounts: AccountService,
   ) {}
 
-  async run(request: LlmRunRequest, actor: AuthUser): Promise<LlmRunResult> {
+  async runAgent(
+    agent: Pick<AgentAvailability, "kind" | "model" | "options" | "systemPrompt" | "guidance" | "skillIds" | "attachments">,
+    input: string | Record<string, unknown>,
+    actor: AuthUser,
+    skills: Skill[],
+    extraInstructions = "",
+  ): Promise<LlmRunResult> {
+    if (agent.kind !== "prompt") {
+      throw new BadRequestException("Only Prompt Agents can use the LLM runtime.");
+    }
+    let model: LlmModel | undefined;
+    if (agent.model) {
+      if (!isAzureModel(agent.model) && !isClaudeCliModel(agent.model)) {
+        throw new BadRequestException(`지원하지 않는 Agent 모델입니다: ${agent.model}`);
+      }
+      model = agent.model;
+    }
+    const selected = [...new Set(agent.skillIds ?? [])].map((id) => {
+      const skill = skills.find((item) => item.id === id && item.isActive);
+      if (!skill) throw new BadRequestException(`연결된 Skill을 사용할 수 없습니다: ${id}`);
+      if (skill.kind === "mapping") {
+        throw new BadRequestException(`매핑 Skill은 Workflow 노드로 연결하세요: ${skill.name}`);
+      }
+      return skill;
+    });
+    return this.run({
+      model,
+      options: agent.options,
+      system: [
+        agent.systemPrompt,
+        agent.guidance,
+        extraInstructions,
+        documentSkillContext(selected.filter((skill) => skill.kind === "document")),
+        attachmentContext(agent.attachments ?? []),
+      ].filter(Boolean).join("\n\n"),
+      user: typeof input === "string" ? input : JSON.stringify(input),
+      skillIds: selected.filter((skill) => skill.kind === "rest").map((skill) => skill.id),
+    }, actor, skills);
+  }
+
+  async run(request: LlmRunRequest, actor: AuthUser, skills: Skill[]): Promise<LlmRunResult> {
     const messages = normalizeConversation(request);
     const normalizedRequest = { ...request, messages };
-    const skills = await this.portal.listSkills(actor);
     const model = request.model;
-    if (model && isClaudeCliModel(model)) {
-      if (Object.values(request.options ?? {}).some((value) => value !== undefined)) {
-        throw new BadRequestException("Claude CLI 에서는 Azure sampling 옵션을 사용할 수 없습니다.");
+    const resourceId = `${model ?? "default"}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    try {
+      if (model && isClaudeCliModel(model)) {
+        if (Object.values(request.options ?? {}).some((value) => value !== undefined)) {
+          throw new BadRequestException("Claude CLI 에서는 Azure sampling 옵션을 사용할 수 없습니다.");
+        }
+        const result = await this.claude.run(normalizedRequest, skills, actor.id);
+        await this.accounts.audit(actor, "llm-run", resourceId, "run", {
+          status: "succeeded",
+          model,
+          request: normalizedRequest,
+          result,
+        });
+        return result;
       }
-      const result = await this.claude.run(normalizedRequest, skills);
-      await this.accounts.audit(actor, "llm-run", `${model}:${Date.now()}`, "run", {
-        model,
-        skillIds: request.skillIds ?? [],
+      const result = await runWithSkills({ ...normalizedRequest, model }, {
+        complete: (input) => this.azure.complete(input),
+        skills,
+      });
+      await this.accounts.audit(actor, "llm-run", resourceId, "run", {
+        status: "succeeded",
+        model: result.model,
+        request: normalizedRequest,
+        result,
       });
       return result;
+    } catch (error) {
+      await this.accounts.audit(actor, "llm-run", resourceId, "run", {
+        status: "failed",
+        model: model ?? null,
+        request: normalizedRequest,
+        skillIds: request.skillIds ?? [],
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
     }
-    const result = await runWithSkills({ ...normalizedRequest, model }, {
-      complete: (input) => this.azure.complete(input),
-      skills,
-    });
-    await this.accounts.audit(actor, "llm-run", `${model ?? "default"}:${Date.now()}`, "run", {
-      model: result.model,
-      skillIds: request.skillIds ?? [],
-    });
-    return result;
   }
 }
